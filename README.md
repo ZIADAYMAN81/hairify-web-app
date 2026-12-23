@@ -6,6 +6,10 @@
 
 A browser front-end built with **HTML, CSS and JavaScript** and a **Flask** API. Upload a photo; the back-end detects the face, classifies the current hair texture with a neural network written from scratch in NumPy, recommends a style for the detected face shape, and returns the photo with the new hairstyle overlaid.
 
+![The buttons fall, bounce and settle into place, then an uploaded photo appears](docs/app.gif)
+
+*The page opening, then a test photo (NASA, public domain) ready to process.*
+
 ## Front-end (`web/`)
 - **Physics-driven layout.** On load, every UI element (logo, buttons, result panel) is a [Matter.js](https://brm.io/matter-js/) rigid body that falls and bounces under gravity. After four seconds the elements animate into a clean, centred layout.
 - **Interaction.** File upload with preview, a processing spinner, and a results overlay that shows the detected hair type, face shape, recommended style and the rendered image. Talks to the API with `fetch` and `FormData`.

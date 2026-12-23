@@ -11,7 +11,9 @@ Upload a photo and see yourself with another hairstyle, in your own hair colour 
 *The people in these pictures do not exist. An image model invented them, so nobody's photo is needed.*
 
 ## Hair that looks real
-![Nine results on invented people, each before and after: a woman with big curls gets a pixie cut that keeps her curls, a man with an afro an undercut, a blonde woman chestnut curls, and more](docs/photo_mode.jpg)
+![Nine results on invented people, each before and after: a woman with big curls gets a pixie cut that keeps her curls, a man with short curls long dark brown waves, a blonde woman chestnut curls, a man with an afro an undercut, and more](docs/photo_mode.jpg)
+
+*A selection of good results. How often it works is written below.*
 
 It works in the same order as a hairdresser:
 
@@ -56,9 +58,7 @@ With the look, the new hair was closer to the person's own in 14 of 17 pictures.
 Photo mode uses two pretrained networks that I did not train: [Realistic Vision 5.1 inpainting](https://huggingface.co/Uminosachi/realisticVisionV51_v51VAE-inpainting) and Google's [selfie segmenter](https://developers.google.com/edge/mediapipe/solutions/vision/image_segmenter). My work is everything around them: finding the head, the drawings that guide the model, the look at the person's own hair, the masks, the colour matching and the checks.
 
 ## Hair drawn strand by strand
-![Eleven hairstyles in different colours on mannequins, from long and wavy to an afro, braids and a buzz cut](docs/hairstyles.jpg)
-
-These drawings show the image model where the hair goes. On a computer without a suitable graphics card, the app shows the drawing itself. No pictures of hair are used: each hairstyle is a few guide curves, and code grows thousands of strands along them.
+The image model has to know where the hair goes, so each of the 11 hairstyles is a drawing first. On a computer without a suitable graphics card, the app shows the drawing itself. No pictures of hair are used: each hairstyle is a few guide curves, and code grows thousands of strands along them.
 
 - **Shape:** strands gather into locks, and each has its own wander, wave and length. Curls wind like springs, and braids are three locks weaving over and under each other.
 - **Depth:** every point of a strand has a depth, so nearer hair hides the hair behind it.
@@ -124,7 +124,7 @@ The trained weights (`data/best_model_weights.json`) are included. To retrain on
 
 ## Tests
 ```bash
-python -m pytest -q tests    # 101 tests: face finding, hair placement, photo mode, colours, the whole app
+python -m pytest -q tests    # 102 tests: face finding, hair placement, photo mode, colours, the whole app
 ```
 The rules of photo mode are tested with small stand-ins for the two networks, so the tests need no graphics card and no download. Two of the rules: the eyes, nose and mouth must stay identical, pixel for pixel, and nobody loses their clothes.
 

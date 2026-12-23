@@ -22,7 +22,7 @@ from core.hair_finder import BACKGROUND, BODY, CLOTHES, FACE, HAIR
 from core.hair_look import COLOURS, give_look, read_look, to_lab
 from core.hair_renderer import alpha_composite, place_hair
 from core.landmark_finder import LandmarkResult
-from core.photo_hair import NO_HAIR, PhotoHair, even_out, grow, look_at
+from core.photo_hair import NO_HAIR, PhotoHair, calm_wall, even_out, grow, look_at
 from hairstyles.style_catalog import CATALOG
 from mannequin import EYES, UNIT, mannequin
 
@@ -268,6 +268,14 @@ def test_no_faint_lines_appear_on_a_plain_wall():
     doodled = PhotoHair(finder, Doodler()).change(person("Long Wavy"), HEAD, "Buzz Cut")[0].astype(int)
     x, y = pixel(1.2, -0.95)
     assert np.abs(doodled - clean)[y - 8:y + 9, x - 1:x + 2].max() < 12        # of the 30 it was painted with
+
+
+def test_the_wall_beside_the_skin_does_not_glow():
+    wall = np.broadcast_to(np.arange(200) < 100, (120, 200))
+    picture = np.where(wall[..., None], np.uint8([196, 204, 200]), np.uint8([150, 95, 70]))
+    painted = np.broadcast_to(np.arange(200) > 40, (120, 200))
+    calmed = calm_wall(picture, picture, painted, wall & ~painted, wall, 80)
+    assert np.abs(calmed[:, 45:100].astype(int) - picture[:, 45:100]).max() < 3, "skin colour leaks onto the wall"
 
 
 def test_the_outline_given_to_the_image_model_has_no_notches():

@@ -375,12 +375,16 @@ def even_out(painted: np.ndarray, photo: np.ndarray, known: np.ndarray, sigma: f
 
 def calm_wall(done: np.ndarray, photo: np.ndarray, painted: np.ndarray, wall_before: np.ndarray, wall_now: np.ndarray, u: float) -> np.ndarray:
     """A painted wall may not show finer detail than the real wall around it, so no faint lines appear on a plain one."""
-    fine = lambda picture: picture.astype(np.float32) - cv2.GaussianBlur(picture.astype(np.float32), (0, 0), 0.10 * u)
+    def fine(picture, wall):                # compared with wall only, or the colour of the skin beside it would leak in
+        wall = wall.astype(np.float32)[..., None]
+        broad = cv2.GaussianBlur(picture * wall, (0, 0), 0.10 * u) / (cv2.GaussianBlur(wall, (0, 0), 0.10 * u) + 1e-3)[..., None]
+        return picture.astype(np.float32) - broad
+
     known = wall_before & ~painted & ~grow(~wall_before, 0.15 * u)
     if known.sum() < 100:
         return done
-    detail = fine(done)
-    limit = 1 + 3 * spread(np.abs(fine(photo)), known, 0.50 * u)
+    detail = fine(done, wall_now)
+    limit = 1 + 3 * spread(np.abs(fine(photo, wall_before)), known, 0.50 * u)
     where = away_from(~(wall_now & painted), 0.10 * u)[..., None]
     return np.clip(done + (np.clip(detail, -limit, limit) - detail) * where, 0, 255).astype(np.uint8)
 

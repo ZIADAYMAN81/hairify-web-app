@@ -72,6 +72,8 @@ elements.forEach((el, index) => {
 
 Runner.run(Runner.create(), engine);
 
+let isPhase2 = false; // true once the elements have moved into the final layout
+
 // Sync DOM elements to Physics bodies
 function updateDOM() {
     if (!isPhase2) {
@@ -88,8 +90,6 @@ function updateDOM() {
 updateDOM();
 
 // --- PHASE 2 REORGANIZATION ---
-let isPhase2 = false;
-
 setTimeout(() => {
     isPhase2 = true;
     

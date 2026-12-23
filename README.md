@@ -25,6 +25,8 @@ A browser front-end built with **HTML, CSS and JavaScript** and a **Flask** API.
 
 **Model:** the from-scratch network classifies 4 hair textures (coily, curly, straight, wavy). It reached **46.6% validation accuracy** after 100 epochs on 868 images (chance is 25%). This app is an engineering exercise in building the pipeline by hand. The production classifier for Hairify is the fine-tuned EfficientNet-B3 in the [main repository](https://github.com/ZIADAYMAN81/hairify).
 
+**Known limitation:** the face detector only looks for skin tones. A warm background or brown hair can confuse it, and the hairstyle then lands in the wrong place.
+
 ## Run it
 ```bash
 pip install -r requirements.txt

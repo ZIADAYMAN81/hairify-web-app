@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Hairify - AI Hairstyle Simulator</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🪄</text></svg>">
     <link rel="stylesheet" href="style.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
 </head>
@@ -28,9 +29,19 @@
 
         <input type="file" id="file-input" accept="image/*" style="display: none;">
 
+        <!-- Filled from /options, and shown once the buttons have settled -->
+        <form id="choices" aria-label="Hairstyle and colour">
+            <label>Hairstyle <select id="style-select"></select></label>
+            <fieldset>
+                <legend>Colour: <b id="colour-name"></b></legend>
+                <div id="colours" role="radiogroup" aria-label="Hair colour"></div>
+            </fieldset>
+        </form>
+
         <div id="output-area" class="physics-element panel" data-width="400" data-height="400">
             <div id="output-content">
                 <div id="spinner" class="hidden"></div>
+                <div id="working" class="hidden" role="status">Changing the hair. This can take up to half a minute.</div>
                 <div id="result-overlay" class="hidden"></div>
             </div>
         </div>

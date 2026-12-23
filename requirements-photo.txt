@@ -1,0 +1,8 @@
+# For real-looking hair (photo mode). Needs an NVIDIA graphics card with about 4 GB of memory.
+# Install PyTorch with CUDA first: https://pytorch.org/get-started/locally/
+-r requirements.txt
+torch>=2.6
+diffusers==0.43.*
+transformers>=5.7
+accelerate>=1.0
+ai-edge-litert>=2.0

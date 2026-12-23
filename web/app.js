@@ -106,6 +106,8 @@ setTimeout(() => {
     document.getElementById('sample-btn').className = 'physics-element button phase-2-transition layout-sample';
     document.getElementById('process-btn').className = 'physics-element button primary phase-2-transition layout-process';
     document.getElementById('output-area').className = 'physics-element panel phase-2-transition layout-panel';
+    if (uploadedFile) document.getElementById('output-area').classList.add('visible'); // chosen while things were still falling
+    document.body.classList.add('settled');
     
 }, 4000);
 
@@ -123,6 +125,54 @@ const outputArea = document.getElementById('output-area');
 
 let uploadedFile = null;
 
+// --- HAIRSTYLE AND COLOUR ---
+const styleSelect = document.getElementById('style-select');
+const colours = document.getElementById('colours');
+const colourName = document.getElementById('colour-name');
+const working = document.getElementById('working');
+let colour = null;       // chosen colour, "My own" at first
+let attempt = 0;         // another number gives another version of the same hairstyle
+let hasResult = false;   // once there is a result, a new choice is shown straight away
+
+fetch('/options').then(reply => reply.json()).then(options => {
+    options.styles.forEach(name => styleSelect.add(new Option(name, name)));
+    options.colours.forEach(({ name, sample }) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = sample ? 'colour' : 'colour own';
+        button.title = name;
+        button.setAttribute('role', 'radio');
+        button.setAttribute('aria-label', name);
+        if (sample) button.style.background = sample;
+        else button.textContent = name;
+        button.addEventListener('click', () => {
+            pickColour(name);
+            showAgain();
+        });
+        colours.appendChild(button);
+    });
+    pickColour(options.colours[0].name);
+});
+
+function pickColour(name) {
+    colour = name;
+    colourName.textContent = name;
+    colours.querySelectorAll('button').forEach(b => b.setAttribute('aria-checked', b.title === name));
+}
+
+function showAgain() {
+    attempt = 0;
+    if (hasResult) changeHair();
+}
+styleSelect.addEventListener('change', showAgain);
+
+function setBusy(busy) {
+    spinner.classList.toggle('hidden', !busy);
+    working.classList.toggle('hidden', !busy);
+    outputContent.classList.toggle('busy', busy);
+    [processBtn, sampleBtn, styleSelect, ...colours.children].forEach(el => { el.disabled = busy; });
+}
+
 // Helper to convert base64 to Blob
 async function base64ToBlob(base64) {
     const res = await fetch(base64);
@@ -138,6 +188,8 @@ fileInput.addEventListener('change', (e) => {
             if (placeholderText) placeholderText.style.display = 'none';
             resultOverlay.classList.add('hidden');
             resultOverlay.innerHTML = '';
+            hasResult = false;
+            attempt = 0;
             outputArea.classList.add('visible'); // Show the panel
         }
         reader.readAsDataURL(uploadedFile);
@@ -170,62 +222,68 @@ sampleBtn.addEventListener('click', async () => {
     }
 });
 
-processBtn.addEventListener('click', async () => {
+processBtn.addEventListener('click', () => {
     if (!uploadedFile) {
         alert("Please upload an image or click 'Try Example'.");
         return;
     }
-    
-    // Show spinner
-    spinner.classList.remove('hidden');
+    changeHair();
+});
+
+async function changeHair() {
+    setBusy(true);
     resultOverlay.classList.add('hidden');
-    
-    // Create FormData
+
     const formData = new FormData();
     formData.append('image', uploadedFile);
+    formData.append('style', styleSelect.value);
+    formData.append('colour', colour);
+    formData.append('attempt', attempt);
 
     try {
         const response = await fetch('/process', {
             method: 'POST',
             body: formData
         });
-
         const data = await response.json();
-
-        // Hide spinner
-        spinner.classList.add('hidden');
+        setBusy(false);
 
         if (data.success) {
-            // Display result image (base64)
             outputContent.style.backgroundImage = `url(${data.result_image})`;
-            
-            // Update UI with class, face shape, and recommendation
-            resultOverlay.innerHTML = `
-                <div style="background: rgba(0,0,0,0.8); padding: 15px; border-radius: 12px; border: 1px solid #a855f7; backdrop-filter: blur(10px); text-align: left; max-width: 300px; margin: 0 auto;">
-                    <div style="color: #a855f7; font-weight: bold; margin-bottom: 8px; border-bottom: 1px solid rgba(168,85,247,0.3); padding-bottom: 5px; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 1px;">
-                        ✨ AI Stylist Report
-                    </div>
-                    <div style="color: #fff; font-size: 0.9rem; margin-bottom: 4px;">
-                        <span style="opacity: 0.6;">Face Shape:</span> <b>${data.face_shape.toUpperCase()}</b>
-                    </div>
-                    <div style="color: #fff; font-size: 0.9rem; margin-bottom: 4px;">
-                        <span style="opacity: 0.6;">Detected:</span> <b>${data.detected_hair}</b>
-                    </div>
-                    <div style="color: #4ade80; font-weight: bold; font-size: 0.95rem; margin-top: 10px; line-height: 1.3;">
-                        Suggestion: ${data.recommended_style} hair is the perfect match for your ${data.face_shape} features!
-                    </div>
-                    ${data.face_found ? '' : `<div style="color: #fbbf24; font-size: 0.85rem; margin-top: 8px; line-height: 1.3;">
-                        No face found, so the hairstyle is only a guess. Try a clear photo taken from the front.
-                    </div>`}
-                </div>
-            `;
+            resultOverlay.innerHTML = report(data);
             resultOverlay.classList.remove('hidden');
+            hasResult = data.face_found && !data.head_covered;
+            const again = document.getElementById('again');
+            if (again) again.addEventListener('click', () => {
+                attempt += 1;
+                changeHair();
+            });
         } else {
             alert("Error: " + data.error);
         }
     } catch (err) {
-        spinner.classList.add('hidden');
+        setBusy(false);
         alert("Server Error: Make sure server.py is running on http://localhost:5000");
         console.error(err);
     }
-});
+}
+
+// The text next to the finished picture
+function report(data) {
+    const line = (name, value) => `<div class="line"><span>${name}:</span> <b>${value}</b></div>`;
+    const problem = !data.face_found ? 'No face found, so nothing was changed. Try a clear photo taken from the front.'
+        : data.head_covered ? 'Your head is covered, so nothing was changed. Try a photo without a hat or scarf.' : '';
+    if (problem) {
+        return `<div class="report"><h2>✨ AI Stylist Report</h2><p class="note">${problem}</p></div>`;
+    }
+    const notes = {
+        photo: '<button type="button" id="again">↻ Try another version</button>',
+        drawn: '<p class="note">This hair is drawn. For real-looking hair, turn on photo mode (see the README).</p>',
+    };
+    return `<div class="report"><h2>✨ AI Stylist Report</h2>
+        ${line('Face shape', data.face_shape)}
+        ${line('Your hair now', data.detected_hair)}
+        ${line('Suggestion', `${data.recommended_style} hair suits ${/^[aeiou]/.test(data.face_shape) ? 'an' : 'a'} ${data.face_shape} face`)}
+        ${line('Shown', `${data.hairstyle}, ${data.colour === 'My own' ? 'your own colour' : data.colour.toLowerCase()}`)}
+        ${notes[data.method] || ''}</div>`;
+}

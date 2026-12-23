@@ -20,4 +20,4 @@ class Mohawk(HairstyleBase):
         n = 5200
         x, y = rng.normal(0, 0.135, n).clip(-0.30, 0.30), rng.uniform(-1.66, -1.0, n)
         short_hair(canvas, rng, x, y, dx=1.5 * x + rng.normal(0, 0.10, n), dy=np.full(n, -1.0),
-                   length=(1.12 + 0.38 * (y + 1.0)) * rng.uniform(0.70, 1.08, n), bend=0.16, depth=0.5, gloss=0.8)
+                   length=(0.78 + 0.26 * (y + 1.0)) * rng.uniform(0.70, 1.08, n), bend=0.16, depth=0.5, gloss=0.8)

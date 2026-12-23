@@ -24,7 +24,7 @@ class Undercut(HairstyleBase):
         u, back = rng.uniform(-1, 1, n), rng.uniform(0, 1, n) ** 1.4
         x = 0.82 * u
         y = hairline(x) - 0.60 * back * (1 - 0.35 * np.abs(u))
-        tip = np.stack([0.80 * x + 0.34 + rng.normal(0, 0.06, n),
-                        -1.98 + 0.36 * (0.80 * x + 0.12) ** 2 - 0.05 * back + rng.normal(0, 0.05, n)], axis=1)
+        tip = np.stack([0.90 * x + 0.17 + rng.normal(0, 0.06, n),
+                        -1.93 + 0.40 * (0.90 * x + 0.05) ** 2 - 0.05 * back + rng.normal(0, 0.05, n)], axis=1)
         middle = np.stack([x + 0.10 * u - 0.06, (y + tip[:, 1]) / 2 - 0.26], axis=1)
         combed_hair(canvas, rng, np.stack([x, y], axis=1), middle, tip, shine_at=0.42, depth=1.0 - 0.7 * back)

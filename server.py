@@ -14,6 +14,7 @@ from core.image_loader import save_image
 from core.neural_network import NeuralNetwork
 from core.face_detector import detect_face, face_proportions
 from core.hair_color import natural_hair_color
+from core.hair_look import COLOURS
 from core.hair_renderer import alpha_composite, cast_shadow, place_hair
 from core.landmark_finder import find_landmarks
 from core.recommender import get_face_shape, recommend_style
@@ -28,7 +29,8 @@ UPLOAD_FOLDER = 'data/input'
 OUTPUT_FOLDER = 'data/output'
 WEIGHTS_PATH = 'data/best_model_weights.json'
 CLASS_NAMES = ["coily", "curly", "straight", "wavy"]
-MAX_SIDE = 1200  # longest side of the photo the app works on, in pixels
+MAX_SIDE = 1600  # longest side of the photo the app works on, in pixels
+RECOMMENDED, OWN_COLOUR = "Recommended for me", "My own"
 
 # Recommended hair type -> hairstyle, and the size it is drawn at
 STYLES = {"straight": "Long Straight", "wavy": "Long Wavy", "curly": "Loose Curls", "coily": "Curly Afro"}
@@ -51,18 +53,46 @@ def open_photo(path):
     photo.thumbnail((MAX_SIDE, MAX_SIDE))
     return photo
 
-def fit_hairstyle(photo, hair_type):
-    """
-    Choose a hairstyle for the person in the photo (H, W, 4) and place it on their head, in their own
-    hair colour. Returns the hair alone, the size of the photo, where the head is, and what was found.
-    """
+# Real-looking hair needs an image model and a graphics card. Without them, the app shows the drawn hair.
+photo_hair = None
+_loading = None
+_painting = threading.Lock()    # one picture at a time
+
+def load_photo_hair():
+    global photo_hair
+    try:
+        from core.hair_finder import HairFinder
+        from core.image_model import ImageModel
+        from core.photo_hair import PhotoHair
+        photo_hair = PhotoHair(HairFinder(), ImageModel())
+        print("Photo mode is on: hairstyles will look like real hair.", flush=True)
+    except Exception as reason:
+        print(f"Photo mode is off, so hairstyles will be drawn. The README says how to turn it on. ({type(reason).__name__}: {reason})", flush=True)
+
+def photo_mode():
+    """The photo hairdresser once it has loaded, or nothing when this computer cannot run it."""
+    if _loading is not None:
+        _loading.join()
+    return photo_hair
+
+def understand(photo, hair_type):
+    """What the app finds out about the person in the photo (H, W, 4): where the head is, and what would suit them."""
     face = detect_face(photo)
     face_shape = get_face_shape(*face_proportions(photo[:, :, :3], face))
-    recommended = recommend_style(face_shape, hair_type)
-    landmarks = find_landmarks(face)
-    color = natural_hair_color(photo, landmarks) if face.found else None
-    hair = CATALOG[STYLES[recommended]].generate_overlay(*HAIR_SIZE, color=color)
-    found = {"face_found": face.found, "face_shape": face_shape, "recommended_style": recommended}
+    return find_landmarks(face), {"face_found": face.found, "face_shape": face_shape,
+                                  "recommended_style": recommend_style(face_shape, hair_type)}
+
+def fit_hairstyle(photo, hair_type, style=None, colour=None):
+    """
+    The drawn hairstyle for the person in the photo (H, W, 4), placed on their head. By default it is the
+    recommended one in their own hair colour. Returns the hair alone, where the head is, and what was found.
+    """
+    landmarks, found = understand(photo, hair_type)
+    if colour in COLOURS:
+        color = COLOURS[colour].rgb
+    else:
+        color = natural_hair_color(photo, landmarks) if found["face_found"] else None
+    hair = CATALOG[style or STYLES[found["recommended_style"]]].generate_overlay(*HAIR_SIZE, color=color)
     return place_hair(hair, landmarks, photo.shape[1::-1]), landmarks, found
 
 @app.route('/')
@@ -100,6 +130,15 @@ def get_sample():
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
 
+@app.route('/options', methods=['GET'])
+def options():
+    """What the page can offer: hairstyles, and colours with a sample of each."""
+    return jsonify({
+        "styles": [RECOMMENDED] + list(CATALOG),
+        "colours": [{"name": OWN_COLOUR, "sample": None}] +
+                   [{"name": name, "sample": "rgb({}, {}, {})".format(*look.rgb)} for name, look in COLOURS.items()],
+    })
+
 @app.route('/health', methods=['GET'])
 def health():
     model_exists = os.path.exists(WEIGHTS_PATH)
@@ -111,6 +150,12 @@ def process_image():
         if 'image' not in request.files:
             return jsonify({"success": False, "error": "No image uploaded"}), 400
         
+        style = request.form.get('style') or RECOMMENDED
+        colour = request.form.get('colour') or OWN_COLOUR
+        if style not in (RECOMMENDED, *CATALOG) or colour not in (OWN_COLOUR, *COLOURS):
+            return jsonify({"success": False, "error": "Unknown hairstyle or colour"}), 400
+        attempt = request.form.get('attempt', 0, type=int)
+
         file = request.files['image']
         input_path = os.path.join(UPLOAD_FOLDER, "uploaded.jpg")
         file.save(input_path)
@@ -129,10 +174,22 @@ def process_image():
         prediction = nn.predict(input_vector, CLASS_NAMES)
         current_hair_type = prediction["class_name"]
 
-        # 3. Find the face, choose a hairstyle and fit it to the head
+        # 3. Find the face, choose a hairstyle and put it on the head
         photo = np.array(original_img.convert('RGBA'))
-        hair, landmarks, found = fit_hairstyle(photo, current_hair_type)
-        result_array = alpha_composite(cast_shadow(photo, hair, landmarks), hair)[:, :, :3]
+        landmarks, found = understand(photo, current_hair_type)
+        chosen = STYLES[found["recommended_style"]] if style == RECOMMENDED else style
+        hairdresser = photo_mode()
+        if not found["face_found"]:
+            method, result_array = "none", photo[:, :, :3]          # better no new hair than hair in the wrong place
+        elif hairdresser:
+            method = "photo"
+            with _painting:
+                result_array, done = hairdresser.change(photo[:, :, :3], landmarks, chosen, COLOURS.get(colour), seed=1 + attempt)
+            found["head_covered"] = done["head_covered"]
+        else:
+            method = "drawn"
+            hair, landmarks, _ = fit_hairstyle(photo, current_hair_type, chosen, colour)
+            result_array = alpha_composite(cast_shadow(photo, hair, landmarks), hair)[:, :, :3]
 
         # Save and Encode
         output_path = os.path.join(OUTPUT_FOLDER, "result.png")
@@ -145,6 +202,9 @@ def process_image():
             "success": True,
             "detected_hair": current_hair_type,
             **found,
+            "hairstyle": chosen,
+            "colour": colour,
+            "method": method,
             "confidence": round(prediction["confidence"] * 100, 1),
             "result_image": f"data:image/png;base64,{base64_string}"
         })
@@ -158,5 +218,7 @@ def draw_ahead():
         CATALOG[name].generate_overlay(*HAIR_SIZE)
 
 if __name__ == '__main__':
+    _loading = threading.Thread(target=load_photo_hair, daemon=True)
+    _loading.start()
     threading.Thread(target=draw_ahead, daemon=True).start()
-    app.run(host='0.0.0.0', port=5000)
+    app.run(host='127.0.0.1', port=5000)    # only this computer can reach it, because it receives photos

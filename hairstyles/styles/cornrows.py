@@ -3,7 +3,7 @@
 import numpy as np
 
 from hairstyles.base_style import HairstyleBase
-from hairstyles.strands import braid, curve, hairline, stubble
+from hairstyles.strands import braid, curve, hairline, stubble, undercoat
 
 
 class Cornrows(HairstyleBase):
@@ -17,6 +17,7 @@ class Cornrows(HairstyleBase):
 
     def draw(self, canvas, rng):
         stubble(canvas, rng, 6000, length=0.04, tone=0.8)
+        undercoat(canvas, 0.22, where=lambda x, y: (np.abs(x) > 0.62) | (y < -1.5))        # hair at the sides and on the crown
         # Long ends, hanging behind the face
         for side in (-1, 1):
             for i, x in enumerate((0.80, 0.94, 1.08, 1.22)):

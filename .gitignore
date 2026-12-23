@@ -6,3 +6,4 @@ data/input/
 data/output/
 data/dataset/
 data/model_weights.json
+models/

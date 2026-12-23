@@ -43,7 +43,7 @@ def to_rgb(lab: np.ndarray) -> np.ndarray:
     return np.clip(cv2.cvtColor(lab.astype(np.float32), cv2.COLOR_LAB2RGB) * 255, 0, 255)
 
 
-def _by_lightness(lab: np.ndarray, steps) -> np.ndarray:
+def by_lightness(lab: np.ndarray, steps) -> np.ndarray:
     """The colour at every step from the darkest pixels to the brightest: the middle of the pixels that are about as light."""
     lab = lab[np.argsort(lab[:, 0])]
     reach = max(5, len(lab) // 20)
@@ -55,7 +55,7 @@ def read_look(photo: np.ndarray, hair: np.ndarray) -> Optional[HairLook]:
     """The look of the hair at the marked pixels, or nothing when there is too little hair to tell."""
     if hair.sum() < 150:
         return None
-    levels = _by_lightness(to_lab(photo)[hair], _STEPS)
+    levels = by_lightness(to_lab(photo)[hair], _STEPS)
     rgb = np.clip(np.median(photo[hair], axis=0) + 6, 18, 235)
     return HairLook(levels, _name(levels), tuple(int(v) for v in rgb), is_own=True)
 
@@ -100,7 +100,7 @@ def give_look(picture: np.ndarray, hair: np.ndarray, matte: np.ndarray, look: Ha
     """
     lab = to_lab(picture)
     light = lab[..., 0]
-    now = _by_lightness(lab[hair], (5, 25, 50, 75, 95))
+    now = by_lightness(lab[hair], (5, 25, 50, 75, 95))
     want = lambda step: np.interp(step, _STEPS, look.levels[:, 0])
     pale = np.clip((want(50) - 15) / 20, 0, 1)                      # 0 for black hair, 1 for blonde or grey
     if look.is_own:

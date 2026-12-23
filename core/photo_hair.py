@@ -23,7 +23,7 @@ import cv2
 import numpy as np
 
 from core.hair_finder import BACKGROUND, BODY, CLOTHES, FACE, HAIR, OTHER
-from core.hair_look import HairLook, distance, give_look, read_look
+from core.hair_look import HairLook, by_lightness, distance, give_look, read_look, to_lab, to_rgb
 from core.hair_renderer import place_hair
 from core.image_model import OwnHair
 from core.landmark_finder import LandmarkResult
@@ -52,6 +52,7 @@ NOT_WITHOUT_HAIR = ("hair, long hair, wig, stubble on head, bare shoulders, bare
                     "headrest, hand, fingers, phone, text, watermark, tattoo, scars, cartoon, 3d render, blurry, deformed, earrings")
 
 SHORT = {"Pixie Cut", "Man Bun", "Undercut", "Mohawk", "Cornrows", "Buzz Cut"}
+LENGTH_STAYS = {"Man Bun", "Cornrows"}      # the hair is tied up or braided, not cut
 COVERS_FOREHEAD = {"Pixie Cut"}
 AVOID = {"Buzz Cut": "fringe, bangs, long hair, curls, "}
 OWN_PATTERN = {"Long Straight", "Long Wavy", "Loose Curls", "Curly Afro", "Cornrows", "Mohawk"}      # not that of the old hair, only its texture
@@ -151,6 +152,7 @@ class View:
     x: np.ndarray           # head coordinates of every pixel
     y: np.ndarray
     unit: float
+    dyed: Optional[np.ndarray] = None       # for the whole photo, see dyed_hair
 
     @property
     def oval(self) -> np.ndarray:
@@ -253,12 +255,57 @@ class View:
         return bool((self.chances[..., HAIR][above] > 0.3).mean() > 0.15) if above.any() else False
 
 
-def look_at(photo: np.ndarray, head: LandmarkResult, finder, box: Box) -> View:
+def look_at(photo: np.ndarray, head: LandmarkResult, finder, box: Box, dyed: Optional[np.ndarray] = None) -> View:
     left, top, right, bottom = box
     part = photo[top:bottom, left:right].copy()
     ys, xs = np.mgrid[top:bottom, left:right]
     x, y = head.to_head(xs, ys)
-    return View(box, part, finder(part), x, y, head.unit)
+    chances = finder(part)
+    if dyed is not None:                                            # in every view, because the finder may change its mind
+        chances[dyed[top:bottom, left:right]] = np.eye(chances.shape[2], dtype=chances.dtype)[HAIR]
+    return View(box, part, chances, x, y, head.unit, dyed)
+
+
+def dyed_hair(photo: np.ndarray, head: LandmarkResult, view: View, finder) -> Optional[np.ndarray]:
+    """
+    Hair on the head that the finder takes for cloth or a thing, as a map of the whole photo: it hardly knows dyed, frizzy hair.
+    To paint a headscarf or a kippah away would be worse than to leave dyed hair alone, so three signs have to agree:
+      - There is hair above it, because a hat is the topmost thing on a head.
+      - It is scattered, and not one piece.
+      - The finder knows it as hair in a second look, close up and in plain brown.
+    """
+    u, (left, top, right, bottom) = view.unit, view.box
+    on_head = (view.chances[..., CLOTHES] + view.chances[..., OTHER] > 0.5) & (np.hypot(view.x / 2.4, (view.y + 0.5) / 2.6) < 1) & (view.y < -0.2)
+    if (on_head & (view.y < -0.9)).sum() < 0.02 * u ** 2:
+        return None
+    hair = (view.chances[..., HAIR] > 0.5) & ~view.beard
+    under_hair = hair.any(axis=0) & (hair.argmax(axis=0) < on_head.argmax(axis=0) - 0.04 * u)
+    outline = cv2.convexHull(cv2.findNonZero(on_head.astype(np.uint8)))
+    if under_hair[on_head.any(axis=0)].mean() < 0.8 or on_head.sum() > 0.75 * cv2.contourArea(outline):
+        return None
+
+    dyed = np.zeros(photo.shape[:2], bool)
+    dyed[top:bottom, left:right] = on_head
+    close = box_around(head, photo.shape, -2.6, -3.0, 2.6, 1.6)
+    part, here = (whole[close[1]:close[3], close[0]:close[2]] for whole in (photo, dyed))
+    light = cv2.cvtColor(part, cv2.COLOR_RGB2GRAY).astype(np.float32) + 1
+    brown = np.array(DEFAULT_LOOK.rgb) * np.clip(light / np.median(light[here]), 0, 3)[..., None]
+    matte = soften(here, 0.04 * u)[..., None]
+    recognised = finder(np.clip(brown * matte + part * (1 - matte), 0, 255).astype(np.uint8))[..., HAIR][here] > 0.5
+    if recognised.mean() < 0.5:
+        return None
+    lower = (view.chances[..., OTHER] > 0.5) & ~view.oval & (view.y < 3.0)      # dyed ends hang down further
+    dyed[top:bottom, left:right] = (on_head | lower) & touching(grow(on_head | lower | hair, 0.05 * u), on_head)
+    return dyed
+
+
+def left_after_cutting(view: View, hair: np.ndarray, style: str) -> np.ndarray:
+    """The part of the hair that shows the colour of the new style. When dyed hair is cut short, only its roots are left."""
+    if view.dyed is None or style not in SHORT - LENGTH_STAYS:
+        return hair
+    left, top, right, bottom = view.box
+    roots = hair & ~view.dyed[top:bottom, left:right]
+    return roots if roots.sum() > 0.3 * hair.sum() else hair
 
 
 def look_closer(view: View, finder, parts: int = 3) -> None:
@@ -307,6 +354,8 @@ def hair_on_clothes(view: View, hair: np.ndarray) -> np.ndarray:
     share = lambda part: lines[part].mean() if part.sum() > 100 else 0.0
     if share(clothes & near) < 2 * share(clothes & ~grow(hair, 0.80 * u)):
         lines &= view.chances[..., CLOTHES] < 0.5
+    if view.has_beard:                                              # its own edge would be smeared over the neck
+        lines &= (view.chances[..., CLOTHES] > 0.5) | ~grow(view.chances[..., FACE] > 0.5, 0.30 * u)
     return near & lines
 
 
@@ -373,20 +422,116 @@ def even_out(painted: np.ndarray, photo: np.ndarray, known: np.ndarray, sigma: f
     return np.clip(corrected, 0, 255)
 
 
-def calm_wall(done: np.ndarray, photo: np.ndarray, painted: np.ndarray, wall_before: np.ndarray, wall_now: np.ndarray, u: float) -> np.ndarray:
-    """A painted wall may not show finer detail than the real wall around it, so no faint lines appear on a plain one."""
-    def fine(picture, wall):                # compared with wall only, or the colour of the skin beside it would leak in
-        wall = wall.astype(np.float32)[..., None]
-        broad = cv2.GaussianBlur(picture * wall, (0, 0), 0.10 * u) / (cv2.GaussianBlur(wall, (0, 0), 0.10 * u) + 1e-3)[..., None]
-        return picture.astype(np.float32) - broad
+def not_skin_coloured(picture: np.ndarray, tone: np.ndarray) -> np.ndarray:
+    """
+    Where a picture of skin has a colour that this person's skin never has, such as red paint. In the shade or with a shine
+    on it, skin has less colour. More colour than usual, or another one, is wrong.
 
-    known = wall_before & ~painted & ~grow(~wall_before, 0.15 * u)
+    tone : the a and b of this person's skin in CIE Lab
+    """
+    colour = to_lab(picture)[..., 1:]
+    share = np.clip(colour @ tone / max(tone @ tone, 1.0), 0, 1.2)[..., None]
+    return np.linalg.norm(colour - share * tone, axis=2) > 20
+
+
+def calm_skin(painted: np.ndarray, photo: np.ndarray, skin: np.ndarray, now: np.ndarray, u: float) -> np.ndarray:
+    """
+    Painted skin gets no more colour than this person's own skin nearby. The image model likes an orange glow where skin
+    meets hair. A shadow may be there, with as much colour as this person's skin has when it is that dark.
+
+    skin : where the person's own skin can be seen in the photo
+    now  : 0 to 1, how much of every pixel in the painting is skin
+    """
+    if skin.sum() < 60:
+        return painted
+    lab, seen = to_lab(painted), to_lab(photo)
+    own = from_the_border(seen, skin, 0.20 * u)
+    levels = by_lightness(seen[skin], (5, 25, 50, 75, 95))
+    colourful = lambda light: np.interp(light, levels[:, 0] + np.arange(5) * 1e-3, np.hypot(levels[:, 1], levels[:, 2])) + 1.0
+    usual, darker = own[..., 1:], np.clip((lab[..., 0] + 16) / (levels[0, 0] + 16), 0, 1)       # than any skin that can be seen
+    most = 1.05 * darker * np.maximum(1, colourful(lab[..., 0]) / colourful(own[..., 0]))      # never paler than the skin beside it
+    share = (lab[..., 1:] * usual).sum(axis=2) / np.maximum((usual ** 2).sum(axis=2), 1.0)
+    other = lab[..., 1:] - share[..., None] * usual                 # another colour than that of the skin
+    other *= np.minimum(1, 3 / np.maximum(np.linalg.norm(other, axis=2), 1e-3))[..., None]
+    lab[..., 1:] += (np.minimum(share, most)[..., None] * usual + other - lab[..., 1:]) * np.clip(now, 0, 1)[..., None]
+    return np.where((now > 0)[..., None], to_rgb(lab), painted)     # everything else stays exactly as it is
+
+
+def plain_wall(photo: np.ndarray, wall: np.ndarray, u: float) -> Optional[np.ndarray]:
+    """
+    What a plain wall looks like behind the hair too: a soft change of light, fitted to the part that can be seen, and next to
+    that part also what it is off by, such as a shadow. Nothing if there are things on the wall.
+    """
+    rows, cols = (v[::max(1, len(v) // 4000)] for v in np.nonzero(wall))
+    if len(rows) < 500:
+        return None
+    h, w = wall.shape
+    bends = lambda r, c: np.stack([np.ones_like(r), r, c, r * r, r * c, c * c], axis=-1)
+    seen, terms = photo[rows, cols].astype(float), bends(2 * rows / h - 1, 2 * cols / w - 1)
+    fits = np.ones(len(rows), bool)
+    for _ in range(6):                                              # a shoulder may be among it, so what does not fit is left out
+        some = terms[fits]
+        fitted = np.linalg.solve(some.T @ some + np.diag([0, 1, 1, 9, 9, 9]) * len(some) * 1e-4, some.T @ seen[fits])
+        error = np.abs(terms @ fitted - seen).max(axis=1)
+        fits = error < max(8, 2.5 * np.median(error))
+    if fits.mean() < 0.7 or np.sqrt((error[fits] ** 2).mean()) > 5:
+        return None
+    y, x = np.mgrid[-1:1:h * 1j, -1:1:w * 1j]
+    low, high = np.percentile(seen[fits], (1, 99), axis=0)
+    light = np.clip(bends(y, x) @ fitted, low - 6, high + 6).astype(np.float32)
+    off = photo.astype(np.float32) - light
+    return light + spread(off, wall & (np.abs(off).max(axis=2) < 40), 0.20 * u)
+
+
+def largest(mask: np.ndarray) -> np.ndarray:
+    count, parts, sizes, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+    return parts == 1 + sizes[1:, cv2.CC_STAT_AREA].argmax() if count > 1 else mask
+
+
+def soft_colours(picture: np.ndarray, wall: np.ndarray, size: float) -> np.ndarray:
+    """A wall without details smaller than this. Only wall is mixed, or the colour of the skin beside it would leak in."""
+    wall = wall.astype(np.float32)[..., None]
+    return cv2.GaussianBlur(picture * wall, (0, 0), size) / (cv2.GaussianBlur(wall, (0, 0), size) + 1e-3)[..., None]
+
+
+def colour_wall(done: np.ndarray, photo: np.ndarray, painted: np.ndarray, wall_before: np.ndarray, wall_now: np.ndarray, u: float) -> np.ndarray:
+    """
+    A plain wall gets its own colour back where it was painted, or the outline of the hair would stay visible as a glow.
+    A shadow on it stays, and so does fine detail such as single hairs.
+
+    painted     : where the image model has painted
+    wall_before : the wall that can be seen in the photo, also where it was painted over
+    wall_now    : the wall in the finished picture
+    """
+    plain = plain_wall(photo, wall_before & ~grow(~wall_before, 0.10 * u), u)
+    if plain is None:
+        return done
+    wall_now = ~largest(~wall_now)                                  # in front of a plain wall there is only the person
+    # A glow beside the hair is narrow, but wider than single hairs. In a median they do not count, or the wall between them would change.
+    only_wall = np.where(wall_now[..., None], done, plain).clip(0, 255).astype(np.uint8)
+    broad = cv2.medianBlur(only_wall, 2 * max(2, int(0.06 * u)) + 1).astype(np.float32)
+    shift = to_lab(plain.clip(0, 255)) - to_lab(broad)
+    everywhere = np.median(shift[wall_now & painted][:, 0]) if (wall_now & painted).any() else 0
+    # What is much darker than the rest is a shadow, and stays. Further away from the person there are no shadows.
+    away = cv2.distanceTransform(wall_now.astype(np.uint8), cv2.DIST_L2, 5) / u
+    shift[..., 0] = everywhere + np.minimum(shift[..., 0] - everywhere, 8 + 40 * np.clip(away - 0.7, 0, 1))
+    up_to_the_head = np.minimum(away_from(~painted, 0.04 * u), away_from(~wall_now, 0.03 * u))[..., None]
+    return np.clip(done + (to_rgb(to_lab(broad) + shift) - broad) * up_to_the_head, 0, 255)
+
+
+def calm_wall(done: np.ndarray, photo: np.ndarray, painted: np.ndarray, wall_before: np.ndarray, wall_now: np.ndarray, u: float) -> np.ndarray:
+    """A painted wall may not show finer detail than the real wall around it, so no faint lines appear on a plain one. See colour_wall."""
+    untouched = wall_before & ~painted
+    known = untouched & ~grow(~untouched, 0.15 * u)
     if known.sum() < 100:
         return done
-    detail = fine(done, wall_now)
-    limit = 1 + 3 * spread(np.abs(fine(photo, wall_before)), known, 0.50 * u)
+    if plain_wall(photo, wall_before & ~grow(~wall_before, 0.10 * u), u) is not None:
+        wall_now = ~largest(~wall_now)
+    detail = done - soft_colours(done, wall_now, 0.10 * u)
+    limit = 1 + 3 * spread(np.abs(photo - soft_colours(photo, untouched, 0.10 * u)), known, 0.50 * u)
     where = away_from(~(wall_now & painted), 0.10 * u)[..., None]
-    return np.clip(done + (np.clip(detail, -limit, limit) - detail) * where, 0, 255).astype(np.uint8)
+    calmed = np.clip(done + (np.clip(detail, -limit, limit) - detail) * where, 0, 255)
+    return colour_wall(calmed, photo, painted, wall_before, wall_now, u).astype(np.uint8)
 
 
 # ---------------------------------------------------------------------------
@@ -415,11 +560,16 @@ class PhotoHair:
         look  : a colour from hair_look.COLOURS, or nothing for the person's own hair colour
         """
         u = head.unit
-        around = look_at(photo, head, self.finder, box_around(head, photo.shape, -4, -3.4, 4, 8))
+        box = box_around(head, photo.shape, -4, -3.4, 4, 8)
+        around = look_at(photo, head, self.finder, box)
+        dyed = dyed_hair(photo, head, around, self.finder)
+        if dyed is not None:
+            around = look_at(photo, head, self.finder, box, dyed)
         if around.head_is_covered():
             return photo, {"head_covered": True, "paintings": 0}
         old = around.hair(0.35)
-        look = look or read_look(around.photo, shrink(old & (around.chances[..., HAIR] > 0.8), 0.03 * u)) or DEFAULT_LOOK
+        sure = left_after_cutting(around, old & (around.chances[..., HAIR] > 0.8), style)
+        look = look or read_look(around.photo, shrink(sure, 0.03 * u)) or DEFAULT_LOOK
 
         # Does the old hair stick out of the new style?
         drawing = CATALOG[style].generate_overlay(640, 832, color=look.rgb)
@@ -446,7 +596,7 @@ class PhotoHair:
         box = (max(0, min(left + cols.min() - pad, int(ex - 1.8 * u))), max(0, min(top + rows.min() - pad, int(ey - 2.4 * u))),
                min(photo.shape[1], max(left + cols.max() + pad, int(ex + 1.8 * u))),
                min(photo.shape[0], max(top + rows.max() + pad, int(ey + 2.4 * u))))
-        view = look_at(photo, head, self.finder, box).same_beard_as(around)
+        view = look_at(photo, head, self.finder, box, around.dyed).same_beard_as(around)
         look_closer(view, self.finder)
         x, y = view.x, view.y
         hair, on_face = view.hair(0.15), view.hair_on_face()
@@ -466,7 +616,10 @@ class PhotoHair:
 
         # Clothes, neck and shoulders that can be seen stay as they are
         seen_clothes, seen_body = view.chances[..., CLOTHES] > 0.5, (view.chances[..., BODY] > 0.5) & ~view.oval
-        seen = (seen_clothes | seen_body) & ~grow(hair, CLOTHES_STRIP * u)
+        seen = seen_clothes | seen_body
+        if view.has_beard:                                          # it is often wider than the oval of the face
+            seen |= (view.chances[..., FACE] > 0.5) & ~view.oval & (y > 0.8)
+        seen &= ~grow(hair, CLOTHES_STRIP * u)
         keep |= seen
         mask &= ~keep
         dressed = seen_clothes[y > 1.7].sum() > 6 * seen_body[(y > 1.7) & (np.abs(x) > 0.6)].sum()
@@ -479,8 +632,8 @@ class PhotoHair:
         start = rough_picture(view, mask | view.oval)
         if skin.sum() > 60:
             skull = (np.hypot(x / 0.98, (y + 0.20) / 1.34) < 1) & (y < 0)
-            tone = spread(view.photo.astype(np.float32), skin, 0.30 * u) * (1 - 0.18 * np.clip(np.abs(x) - 0.55, 0, 0.45) / 0.45)[..., None]
-            start += (tone - start) * soften(skull | view.oval, 0.05 * u)[..., None]
+            smooth = spread(view.photo.astype(np.float32), skin, 0.30 * u) * (1 - 0.18 * np.clip(np.abs(x) - 0.55, 0, 0.45) / 0.45)[..., None]
+            start += (smooth - start) * soften(skull | view.oval, 0.05 * u)[..., None]
         start = np.where(mask[..., None], start, view.photo).clip(0, 255).astype(np.uint8)
 
         behind = mask & (y < 1.2) & ~(np.hypot(x / 1.15, (y - 0.1) / 1.75) < 1)      # what was behind the hair, next to the head
@@ -488,6 +641,8 @@ class PhotoHair:
         forehead = view.oval & (y < -0.45)
         scalp = (np.hypot(x / 1.35, (y + 0.2) / 1.70) < 1) & (y < 0.2) & ~forehead      # stubble here ends up under the new hair
         near_hair = soften(grow(hair | on_face, 0.17 * u), 0.05 * u)                     # further away, the photo itself is used
+        above_ears = mask & (np.hypot(x / 1.5, (y + 0.2) / 1.9) < 1) & (y < -0.4)         # ears are redder than the rest
+        tone = np.median(to_lab(view.photo)[skin][:, 1:], axis=0) if skin.sum() > 60 else None
         best, so_far, area, begin = None, view.photo, mask, start
         for attempt in range(TRIES):
             painted = self.paint(begin, area, NO_HAIR, NOT_WITHOUT_HAIR, 0.95, 7.5, seed + 50 * attempt)
@@ -498,27 +653,38 @@ class PhotoHair:
             done = np.clip(painted * blend + so_far * (1 - blend), 0, 255).astype(np.uint8)
             report["paintings"] += 1
 
-            # Is hair left, is any on the forehead, is something new behind the person, and are the clothes still there?
+            # Is hair left, is any on the forehead, is something new behind the person, are the clothes still there,
+            # and does the head have the colour of this person's skin?
             now = self.finder(done)
             hair_now = (now[..., HAIR] > 0.4) & mask & ~view.beard
+            if view.dyed is not None:
+                hair_now |= (now[..., OTHER] > 0.5) & mask & view.dyed[box[1]:box[3], box[0]:box[2]]
             left_over = float((hair_now & ~scalp).sum() / max(1, hair.sum()))
             on_forehead = float(hair_now[forehead].mean()) if forehead.any() else 0.0
             strange = np.abs(cv2.GaussianBlur(done, (0, 0), 0.30 * u).astype(np.float32) - expected).mean(axis=2)
             strange = float(strange[behind].mean() / 100) if behind.sum() > 50 else 0.0
             bare_skin = float(((now[..., BODY] > 0.5) & must_be_dressed).sum() / u ** 2)
-            score = left_over + 2 * on_forehead + 0.5 * strange + 2 * bare_skin
+            head_now = above_ears & (now[..., BACKGROUND] < 0.3) & (now[..., HAIR] < 0.3)
+            wrong_colour = float((not_skin_coloured(done, tone) & head_now).sum() / u ** 2) if tone is not None else 0.0
+            score = left_over + 2 * on_forehead + 0.5 * strange + 2 * bare_skin + 2 * wrong_colour
             if best is None or score < best[0]:
-                best = (score, done, {"old_hair_left": round(left_over, 3), "strange": round(strange, 3), "bare_skin": round(bare_skin, 2)})
-            if left_over < 0.05 and on_forehead < 0.03 and strange < 0.45 and bare_skin < 0.10:
+                best = (score, done, head_now, {"old_hair_left": round(left_over, 3), "strange": round(strange, 3), "bare_skin": round(bare_skin, 2),
+                                                "wrong_colour": round(wrong_colour, 3)})
+            fits = strange < 0.45 and bare_skin < 0.10 and wrong_colour < 0.02
+            if fits and left_over < 0.05 and on_forehead < 0.03:
                 break
-            if strange < 0.45 and bare_skin < 0.10:                 # go over the hair that is left
+            if fits:                                                # go over the hair that is left
                 so_far, area = done, grow(hair_now & ~scalp, 0.25 * u) & ~keep
                 begin = cv2.inpaint(done, area.astype(np.uint8), 5, cv2.INPAINT_TELEA)
             else:                                                   # start again
                 so_far, area, begin = view.photo, mask, start
-        report.update(best[2])
+        _, done, head_now, found = best
+        report.update(found)
+        if found["wrong_colour"] >= 0.02:                           # in every attempt, so at least the colour is put right
+            where = soften(grow(head_now, 0.05 * u), 0.02 * u) * away_from(~mask, 0.03 * u)
+            done = calm_skin(done, view.photo, skin, where, u).clip(0, 255).astype(np.uint8)
         wall = lambda chances: chances[..., BACKGROUND] > 0.5
-        bare = calm_wall(best[1], view.photo, mask, wall(view.chances) & ~mask, wall(self.finder(best[1])), u)
+        bare = calm_wall(done, view.photo, mask, wall(view.chances) & ~grow(hair, 0.05 * u), wall(self.finder(done)), u)
         out = photo.copy()
         left, top, right, bottom = box
         out[top:bottom, left:right] = bare
@@ -526,21 +692,25 @@ class PhotoHair:
 
     # ---- Step 2 ----
 
-    def _put_on(self, base, photo, head, around: View, style: str, drawing, look: HairLook, seed: int, report: Dict) -> np.ndarray:
+    def _put_on(self, base, photo, head, around: View, style: str, drawing, look: HairLook, seed: int, report: Dict,
+                box: Optional[Box] = None, looks: int = 1) -> np.ndarray:
         """The new style, painted onto a head that has no more hair than fits under it."""
         u, short = head.unit, style in SHORT
         lowest = np.nonzero(drawing[..., 3].max(axis=1) > 40)[0].max() / len(drawing) * HEIGHT + TOP
-        box = box_around(head, photo.shape, *((-2.1, -2.6, 2.1, 1.7) if lowest < 1.2 else (-2.7, -2.7, 2.7, 3.8)))
-        view = look_at(base, head, self.finder, box).same_beard_as(around)
+        box = box or box_around(head, photo.shape, *((-2.1, -2.6, 2.1, 1.7) if lowest < 1.2 else (-2.7, -2.7, 2.7, 3.8)))
+        view = look_at(base, head, self.finder, box, None if report["took_off_old_hair"] else around.dyed).same_beard_as(around)
         x, y, left = view.x, view.y, view.hair(0.35)
 
         # The drawing, narrowed and flattened to this person's head
         no_hair = report["took_off_old_hair"] or not left.any()
-        before = look_at(photo, head, self.finder, box).same_beard_as(around)
+        before = look_at(photo, head, self.finder, box, around.dyed).same_beard_as(around)
         scalp = view.bald_head(before.hair(0.35)) if no_hair else np.zeros_like(left)
         size = _head_size(view, scalp | (view.chances[..., HAIR] + view.chances[..., FACE] > 0.5))
-        drawing = _fit(drawing, *size)
-        drawn = place_hair(drawing, head, photo.shape[1::-1])[box[1]:box[3], box[0]:box[2]]
+        placed = place_hair(_fit(drawing, *size), head, photo.shape[1::-1])
+        more = _room_for(placed[..., 3] > 40, box, u)
+        if more != box and looks < 3:
+            return self._put_on(base, photo, head, around, style, drawing, look, seed, report, more, looks + 1)
+        drawn = placed[box[1]:box[3], box[0]:box[2]]
         new = drawn[..., 3] > 40
 
         # Hair starts at the hairline and may cover the sides of the face, or the forehead when it has a fringe
@@ -557,9 +727,12 @@ class PhotoHair:
 
         # Start from the photo without its old hair, with the drawing on top
         start = view.photo
-        gone = grow(left, 0.08 * u) & ~new
+        was_hair = grow(left, 0.08 * u)
+        gone = was_hair & ~new
         if gone.any():
+            beside = gone & (np.hypot(x / 1.10, (y + 0.10) / 1.65) > 1)       # on the wall, the old hair next to it would be smeared in
             start = cv2.inpaint(start, gone.astype(np.uint8), 5, cv2.INPAINT_TELEA)
+            start = np.where(beside[..., None], rough_picture(view, was_hair), start)
         thin_hair = 0.75 * soften(bare, 0.03 * u)[..., None]
         start = np.array(look.rgb) * thin_hair + start * (1 - thin_hair)
         colours = drawn[..., :3].astype(np.float32)
@@ -574,11 +747,18 @@ class PhotoHair:
         known = shrink(~mask, 0.04 * u)
         allowed = np.clip(soften(shrink(mask, 0.02 * u), 0.03 * u) - soften(keep, 0.02 * u), 0, 1) * fade_at_sides(view, photo.shape, 0.12 * u)
         allowed = allowed * away_from(view.eyes_nose_mouth, 0.06 * u)
+        # Skin to compare the painted skin with: that in the photo, also where it is painted over, and the skin that is beside it now
+        sides = ~view.eyes_nose_mouth & ((y < -0.30) | (np.abs(x) > 0.40)) & (y < 0.55)
+        in_photo = before.skin & ~grow(before.hair(0.15), 0.05 * u) & sides
+        with_skin, own_skin = np.where(in_photo[..., None], before.photo, view.photo), in_photo | (view.skin & known & sides)
+        upper_face = soften((view.oval & (y < 0.55)) | (y < -0.40), 0.05 * u)       # without the ears, which are redder
         should_be_hair, enough = new & mask & (y < 0.3), ENOUGH.get(style, 0.45)
         best = None
         for attempt in range(TRIES):
             painted = self.paint(start, mask, prompt, AVOID.get(style, "") + NOT_IN_HAIR, 0.92 - 0.07 * attempt, 4.5, seed + 50 * attempt, own_hair)
-            painted = even_out(painted, view.photo, known, 0.30 * u, view.chances, self.finder(painted)).astype(np.uint8)
+            now = self.finder(painted)
+            painted = even_out(painted, view.photo, known, 0.30 * u, view.chances, now)
+            painted = calm_skin(painted, with_skin, own_skin, (now[..., FACE] + now[..., BODY]) * upper_face, u).clip(0, 255).astype(np.uint8)
             report["paintings"] += 1
             done, hair = self._blend(view, painted, allowed, left, new | bare if short else bare, look)
             # Did the style come out, and in the right colour?
@@ -590,8 +770,10 @@ class PhotoHair:
             if covered > enough and off < 30:
                 break
         report.update(best[2])
+        wall = lambda chances: chances[..., BACKGROUND] > 0.5
+        done = colour_wall(best[1], view.photo, mask, wall(view.chances) & ~grow(left, 0.05 * u), wall(self.finder(best[1])), u)
         out = base.copy()
-        out[box[1]:box[3], box[0]:box[2]] = best[1]
+        out[box[1]:box[3], box[0]:box[2]] = done.astype(np.uint8)
         return out
 
     def _blend(self, view: View, painted, allowed, old, cover, look: HairLook) -> Tuple[np.ndarray, np.ndarray]:
@@ -611,7 +793,7 @@ class PhotoHair:
 def _own_hair(view: View, look: HairLook, style: str) -> Optional[OwnHair]:
     """The person's own hair in the wanted colour, for the image model to look at. Nothing for someone who is bald."""
     hair = view.hair(0.35)
-    sure = shrink(hair & (view.chances[..., HAIR] > 0.7), 2)
+    sure = shrink(left_after_cutting(view, hair & (view.chances[..., HAIR] > 0.7), style), 2)
     if sure.sum() < 0.10 * view.unit ** 2:
         return None
     photo = view.photo
@@ -639,6 +821,18 @@ def _head_size(view: View, head: np.ndarray) -> Tuple[float, float, float]:
     left, right = np.percentile(band, (1.5, 98.5))
     return (float(np.clip((left + right) / 2, -0.35, 0.35)), float(np.clip((right - left) / 2 / 1.06, 0.84, 1.12)),
             float(np.clip(-np.percentile(top, 0.5) / 1.62, 0.84, 1.15)))
+
+
+def _room_for(hair: np.ndarray, box: Box, u: float) -> Box:
+    """
+    A box with enough room for this hair. Big hair on a big, turned or tilted head can go beyond the usual one, and would end
+    there in a straight line.
+    """
+    rows, cols = np.nonzero(hair)
+    left, top, right, bottom = cols.min(), rows.min(), cols.max() + 1, rows.max() + 1
+    near, room, (h, w) = 0.15 * u, 0.30 * u, hair.shape
+    return (max(0, int(left - room)) if left < box[0] + near else box[0], max(0, int(top - room)) if top < box[1] + near else box[1],
+            min(w, int(right + room)) if right > box[2] - near else box[2], min(h, int(bottom + room)) if bottom > box[3] - near else box[3])
 
 
 def _fit(drawing: np.ndarray, shift: float, across: float, up: float) -> np.ndarray:

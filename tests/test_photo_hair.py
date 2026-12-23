@@ -18,11 +18,11 @@ sys.path.insert(0, os.path.dirname(__file__))
 os.chdir(ROOT)
 
 import server
-from core.hair_finder import BACKGROUND, BODY, CLOTHES, FACE, HAIR
+from core.hair_finder import BACKGROUND, BODY, CLOTHES, FACE, HAIR, OTHER
 from core.hair_look import COLOURS, give_look, read_look, to_lab
 from core.hair_renderer import alpha_composite, place_hair
 from core.landmark_finder import LandmarkResult
-from core.photo_hair import NO_HAIR, PhotoHair, calm_wall, even_out, grow, look_at
+from core.photo_hair import DEFAULT_LOOK, NO_HAIR, PhotoHair, calm_skin, calm_wall, colour_wall, even_out, grow, look_at, not_skin_coloured
 from hairstyles.style_catalog import CATALOG
 from mannequin import EYES, UNIT, mannequin
 
@@ -116,6 +116,17 @@ def test_it_tries_again_when_old_hair_is_left():
     after, report, painter = change(person("Long Wavy"), "Buzz Cut", painter=Painter(clumsy=2))
     assert painter.jobs[:3] == ["take off"] * 3 and report["old_hair_left"] < 0.05
     assert dark(after, 1.4, 2.2) < 0.05
+
+
+def test_a_lock_that_sticks_out_a_little_leaves_no_haze_on_the_wall():
+    before = person("Buzz Cut")
+    x, y = HEAD.to_head(*np.meshgrid(np.arange(W), np.arange(H)))
+    before[np.hypot((x - 1.40) / 0.55, (y + 0.10) / 0.28) < 1] = BLACK
+    after, report, _ = change(before, "Bob Cut")
+    beside, forehead = np.hypot((x - 1.63) / 0.06, (y + 0.10) / 0.10) < 1, np.hypot(x / 0.60, (y + 0.75) / 0.12) < 1
+    assert not report["took_off_old_hair"] and beside.sum() > 50 and (before[beside].max(axis=1) < 105).mean() > 0.9
+    assert np.abs(after[beside].astype(int) - person()[beside]).max(axis=1).mean() < 8
+    assert finder(after)[..., BACKGROUND][forehead].max() < 0.1, "there is wall on the forehead"
 
 
 def test_another_colour_does_not_take_the_hair_off_again():
@@ -241,6 +252,27 @@ def test_a_single_hair_on_the_shirt_is_filled_in_and_not_given_to_the_image_mode
     assert np.abs(after[y, x].astype(int) - SHIRT).max() < 12
 
 
+@pytest.mark.parametrize("beard", [False, True])
+def test_hairs_on_the_neck_are_cleaned_off_unless_they_belong_to_a_beard(beard):
+    before = person("Bob Cut")
+    cv2.rectangle(before, pixel(0.62, 1.2), pixel(1.1, 2.3), BLACK, -1)                   # a lock of hair beside the neck
+    cv2.rectangle(before, pixel(-0.45, 1.80), pixel(0.45, 2.45), SKIN, -1)
+    if beard:
+        for x in np.linspace(-0.42, 0.42, 16):
+            cv2.line(before, pixel(x, 1.25), pixel(x, 1.75), BLACK, 1)
+    for x in (0.18, 0.28, 0.38):
+        cv2.line(before, pixel(x, 1.92), pixel(x, 2.30), BLACK, 1)
+    overlooks_thin_lines = lambda photo: finder_of_clothes(cv2.medianBlur(photo, 5))
+    after, report = PhotoHair(overlooks_thin_lines, Painter()).change(before, HEAD, "Buzz Cut")
+    (left, top), (right, bottom) = pixel(0.14, 2.0), pixel(0.32, 2.25)
+    here = np.s_[top:bottom, left:right]
+    assert report["took_off_old_hair"] and (before[here].max(axis=2) < 105).any()
+    if beard:
+        assert np.array_equal(after[here], before[here])
+    else:
+        assert not (after[here].max(axis=2) < 105).any()
+
+
 def test_the_pattern_of_a_shirt_is_not_taken_for_single_hairs():
     before, shirt, visible = dressed("Bob Cut")
     x, y = HEAD.to_head(*np.meshgrid(np.arange(W), np.arange(H)))
@@ -268,6 +300,100 @@ def test_no_faint_lines_appear_on_a_plain_wall():
     doodled = PhotoHair(finder, Doodler()).change(person("Long Wavy"), HEAD, "Buzz Cut")[0].astype(int)
     x, y = pixel(1.2, -0.95)
     assert np.abs(doodled - clean)[y - 8:y + 9, x - 1:x + 2].max() < 12        # of the 30 it was painted with
+
+
+@pytest.mark.parametrize("plain", [True, False])
+def test_a_plain_wall_shows_no_outline_of_the_old_hair(plain):
+    y, x = np.mgrid[0:240, 0:320]
+    real = np.stack([200 - 0.10 * x, 198 - 0.08 * x + 0.05 * y, 190 + 0.10 * y], axis=2)       # light from the left
+    real[(y > 190) & (x > 240)] = (60, 70, 90)                                                  # a shoulder, taken for wall
+    if not plain:
+        real[(x // 40 + y // 40) % 2 == 0] -= 60                                                # a wall with tiles
+    was_hair = np.hypot((x - 160) / 110, (y - 100) / 90) < 1
+    painted = np.where(was_hair[..., None], real + (6, 2, -16), real).clip(0, 255).astype(np.uint8)       # a little too yellow
+    wall = np.ones_like(was_hair)
+    calmed = calm_wall(painted, real.astype(np.uint8), was_hair, wall & ~was_hair, wall, 60)
+    off = np.abs(calmed.astype(int) - real).max(axis=2)[was_hair & ~grow(~was_hair, 8)]
+    assert off.max() <= 3 if plain else off.mean() > 12
+
+
+def test_a_soft_shadow_on_a_plain_wall_has_no_edge_where_the_painted_part_begins():
+    y, x = np.mgrid[0:240, 0:320]
+    shadow = 11 * np.exp(-((y - 120) / 28.0) ** 2) * np.clip((x - 170) / 60, 0, 1)              # on the right, half of it behind the hair
+    real = np.stack([200 - shadow, 198 - shadow, 192 - shadow], axis=2)
+    was_hair = np.hypot((x - 160) / 90, (y - 110) / 80) < 1
+    painted = np.where(was_hair[..., None], np.array((200, 198, 180.0)), real).astype(np.uint8)
+    wall = np.ones_like(was_hair)
+    calmed = calm_wall(painted, real.astype(np.uint8), was_hair, wall & ~was_hair, wall, 60)
+    inside = was_hair & ~grow(~was_hair, 7) & grow(~was_hair, 12) & (x > 220) & (np.abs(y - 115) < 25)      # just behind the edge, in the shadow
+    assert inside.sum() > 50 and np.abs(calmed.astype(int) - real).max(axis=2)[inside].mean() < 3
+
+
+def test_the_shadow_behind_a_person_stays_on_a_plain_wall():
+    y, x = np.mgrid[0:240, 0:320]
+    real = np.full((240, 320, 3), (200, 198, 192), float)
+    was_hair = np.hypot((x - 160) / 110, (y - 110) / 90) < 1
+    shadow = 70 * np.exp(-((x - 160) / 45.0) ** 2 - ((y - 150) / 40.0) ** 2)[..., None]          # painted behind the neck
+    painted = np.where(was_hair[..., None], real - shadow + (4, 0, -12), real).clip(0, 255).astype(np.uint8)
+    wall, person_now = np.ones_like(was_hair), (np.abs(x - 160) < 60) & (y > 185)
+    calmed = calm_wall(painted, real.astype(np.uint8), was_hair, wall & ~was_hair & ~person_now, wall & ~person_now, 60).astype(int)
+    assert calmed[150, 160].mean() < 155, "the shadow was wiped off"
+    assert np.abs(np.diff(calmed[40:175, 160].mean(axis=1), 2)).max() < 6, "the shadow has an edge"
+    assert np.abs(calmed[60, 160] - real[60, 160]).max() <= 4, "the colour is still wrong away from the shadow"
+
+
+def test_a_dark_band_far_from_the_person_is_no_shadow():
+    """The image model likes to paint one where big hair used to end."""
+    y, x = np.mgrid[0:240, 0:420]
+    real = np.full((240, 420, 3), (200, 198, 192), float)
+    was_hair, head = np.hypot((x - 210) / 170, (y - 110) / 100) < 1, np.hypot((x - 210) / 45, (y - 130) / 60) < 1
+    band = 50 * np.exp(-((x - 340) / 14.0) ** 2)[..., None]                                      # more than one head unit away from the head
+    painted = np.where(was_hair[..., None], real - band, real).clip(0, 255).astype(np.uint8)
+    calmed = calm_wall(painted, real.astype(np.uint8), was_hair, ~was_hair & ~head, ~head, 60).astype(int)
+    here = was_hair & ~grow(~was_hair, 8) & (np.abs(x - 340) < 30)
+    assert np.abs(painted - real)[here].max() > 45 and np.abs(calmed - real)[here].max() <= 8
+
+
+def test_a_light_spot_is_never_a_shadow_and_goes_off_a_plain_wall():
+    y, x = np.mgrid[0:240, 0:320]
+    real = np.full((240, 320, 3), (120, 104, 84), float)
+    was_hair = np.hypot((x - 160) / 110, (y - 110) / 90) < 1
+    spot = 55 * np.exp(-((x - 200) ** 2 + (y - 120) ** 2) / 14.0 ** 2)[..., None]                # something the image model made up
+    painted = np.where(was_hair[..., None], real + spot, real).astype(np.uint8)
+    wall = np.ones_like(was_hair)
+    calmed = calm_wall(painted, real.astype(np.uint8), was_hair, wall & ~was_hair, wall, 60).astype(int)
+    assert np.abs(painted - real)[was_hair].max() > 50 and np.abs(calmed - real)[was_hair].max() <= 8
+
+
+@pytest.mark.parametrize("hair, wall", [((25, 20, 18), (200, 198, 190)), ((215, 180, 120), (90, 88, 84))])
+def test_the_wall_between_single_hairs_keeps_its_colour(hair, wall):
+    """Dark hairs may not get a light rim, and light hairs no dark one."""
+    y, x = np.mgrid[0:300, 0:300]
+    real = np.full((300, 300, 3), wall, np.uint8)
+    is_hair = y > 200
+    photo, done = real.copy(), real.copy()
+    photo[is_hair] = done[is_hair] = hair
+    for start in range(4, 300, 9):                                                             # loose hairs above the edge
+        cv2.line(done, (start, 205), (start + 8, 180), hair, 1, cv2.LINE_AA)
+    painted, seen, now = y > 130, y < 190, ~is_hair
+    result = colour_wall(done, photo, painted, seen, now, 100.0)
+    between = now & (y > 170) & (np.abs(done.astype(int) - wall).max(axis=2) == 0)
+    assert between.sum() > 3000 and np.abs(result - wall).max(axis=2)[between].max() <= 3
+
+
+def test_a_plain_wall_does_not_glow_beside_the_new_hair():
+    class PaintsAGlow(Painter):
+        def __call__(self, picture, mask, *settings):
+            painted = super().__call__(picture, mask, *settings)
+            wall = mask & (finder(picture)[..., BACKGROUND] > 0.9)
+            painted[wall] = painted[wall] + (6, 0, -8)
+            return painted
+
+    after, report, _ = change(person("Buzz Cut"), "Curly Afro", painter=PaintsAGlow())
+    hair = finder(after)[..., HAIR] > 0.5
+    wall = grow(hair, 0.20 * HEAD.unit) & ~grow(hair, 0.08 * HEAD.unit) & (finder(after)[..., BACKGROUND] > 0.98)
+    assert not report["took_off_old_hair"] and wall.sum() > 800
+    assert np.percentile(np.abs(after.astype(int) - person()).max(axis=2)[wall], 90) <= 3
 
 
 def test_the_wall_beside_the_skin_does_not_glow():
@@ -306,6 +432,48 @@ def test_a_result_with_bare_skin_instead_of_clothes_is_thrown_away():
     assert (red_minus_green < 0).mean() > 0.9, "skin is showing where the shirt was"
 
 
+@pytest.mark.parametrize("wrong_attempts", [1, 99])
+def test_a_head_that_is_painted_in_a_strange_colour_is_painted_again_or_corrected(wrong_attempts):
+    class PaintsARedBand(Painter):
+        def __call__(self, picture, mask, prompt, *settings):
+            painted = super().__call__(picture, mask, prompt, *settings)
+            if prompt == NO_HAIR and len(self.jobs) <= wrong_attempts:
+                x, y = HEAD.to_head(*np.meshgrid(np.arange(W), np.arange(H)))
+                painted[mask & (np.abs(x) < 0.9) & (y > -1.1) & (y < -0.6)] = (228, 44, 12)
+            return painted
+
+    painter, before = PaintsARedBand(), person("Long Wavy")
+    hairdresser = PhotoHair(finder, painter)
+    hairdresser.change(before, HEAD, "Undercut")
+    bare = hairdresser._bare[2].astype(int)
+    assert painter.jobs == ["take off"] * (2 if wrong_attempts == 1 else 3) + ["put on"]
+    assert (bare[..., 0] > 2 * bare[..., 1] + 20).sum() == 0, "there is red on the forehead"
+    face = look_at(before, HEAD, finder, (0, 0, W, H)).eyes_nose_mouth
+    assert np.array_equal(bare[face], before[face]), "the eyes, nose or mouth changed"
+
+
+def test_skin_in_the_shade_or_with_a_shine_is_not_a_strange_colour():
+    skin = np.array((214, 160, 130))
+    tone = to_lab(np.uint8([[skin]]))[0, 0, 1:]
+    strip = lambda *colours: np.uint8([[np.clip(c, 0, 255) for c in colours]])
+    fine = strip(skin, 0.45 * skin, 1.15 * skin, 0.4 * skin + 0.6 * 235, 0.3 * skin + 0.7 * 90)          # shade, light, shine, stubble
+    wrong = strip((228, 44, 12), (240, 90, 60), (70, 110, 200), (60, 150, 70))                              # red, orange, blue, green
+    assert not not_skin_coloured(fine, tone).any() and not_skin_coloured(wrong, tone).all()
+
+
+def test_a_beard_that_is_wider_than_the_face_is_not_painted_away():
+    before = person("Bob Cut")
+    x, y = HEAD.to_head(*np.meshgrid(np.arange(W), np.arange(H)))
+    beard = (np.abs(x) > 0.45) & (np.abs(x) < 1.00) & (y > 1.25) & (y < 2.10) & (before.max(axis=2) > 105)
+    before[beard] = (150, 112, 90)                                                          # the finder takes a beard for skin
+    for at in np.linspace(-0.42, 0.42, 16):
+        cv2.line(before, pixel(at, 1.25), pixel(at, 1.75), BLACK, 1)
+    clear = beard & ~grow(before.max(axis=2) < 105, 0.23 * HEAD.unit) & (np.hypot(x / 0.98, (y - 0.35) / 1.45) > 1.05)
+    after, report, painter = change(before, "Buzz Cut")
+    assert report["took_off_old_hair"] and clear.sum() > 60
+    assert np.array_equal(after[clear], before[clear])
+
+
 def test_a_hat_is_left_alone():
     def sees_a_hat(photo):
         chances = finder(photo)
@@ -315,6 +483,71 @@ def test_a_hat_is_left_alone():
     photo, painter = person("Buzz Cut"), Painter()
     after, report = PhotoHair(sees_a_hat, painter).change(photo, HEAD, "Undercut")
     assert report["head_covered"] and np.array_equal(after, photo) and not painter.jobs
+
+
+# ---- Dyed hair, which the hair finder takes for a thing ----
+
+GOLD, WOOL = (214, 158, 40), (236, 226, 204)
+golden = lambda photo: (photo[..., 0] > 150) & (photo[..., 2] < 90)
+
+
+def knows_only_dark_hair(photo):
+    chances = finder(photo)
+    chances[golden(photo)] = np.eye(6, dtype=np.float32)[OTHER if len(photo) == H else BACKGROUND]      # and changes its mind close up
+    return chances
+
+
+def with_dyed_hair():
+    """Dyed locks here and there, and dark hair above them."""
+    photo = person("Curly Afro")
+    x, y = HEAD.to_head(*np.meshgrid(np.arange(W), np.arange(H)))
+    locks = (np.floor(x / 0.35) + np.floor(y / 0.35)) % 2 == 0
+    photo[(photo.max(axis=2) < 105) & locks & (y < -0.3) & (np.hypot(x / 1.35, (y + 0.8) / 1.10) < 1)] = GOLD
+    return photo
+
+
+def test_dyed_hair_is_not_taken_for_a_hat():
+    before = with_dyed_hair()
+    after, report = PhotoHair(knows_only_dark_hair, Painter()).change(before, HEAD, "Buzz Cut")
+    assert not report["head_covered"] and report["took_off_old_hair"]
+    assert golden(before).sum() > 3000 and golden(after).sum() < 20, "some of the old hair is left"
+
+
+def test_a_short_cut_has_the_colour_of_the_roots_and_longer_hair_stays_dyed():
+    painters = {style: Painter() for style in ("Buzz Cut", "Man Bun", "Curly Afro")}
+    looks = {style: PhotoHair(knows_only_dark_hair, painter).change(with_dyed_hair(), HEAD, style)[1]["hair_colour"] for style, painter in painters.items()}
+    assert looks["Buzz Cut"] == "jet black" and "blonde" in looks["Man Bun"] and "blonde" in looks["Curly Afro"]
+    sees_gold = {style: bool((golden(painter.seen_hair[-1].photo) & painter.seen_hair[-1].where).any()) for style, painter in painters.items()}
+    assert sees_gold == {"Buzz Cut": False, "Man Bun": True, "Curly Afro": True}
+
+
+@pytest.mark.parametrize("what, colour", [("head wrap", GOLD), ("cap in the hair", GOLD), ("fur hat", WOOL), ("cap in the hair", WOOL)])
+def test_a_head_covering_is_left_alone(what, colour):
+    """
+    Rather leave dyed hair alone than paint a headscarf or a kippah away. For the finder, gold looks like hair in a second look
+    in brown, and wool does not.
+    """
+    def finder_of_things(photo):
+        chances = knows_only_dark_hair(photo)
+        photo = cv2.medianBlur(photo, 5)
+        for thing in (WOOL, DEFAULT_LOOK.rgb if colour == WOOL else WOOL):
+            chances[np.abs(photo.astype(int) - thing).max(axis=2) < 5] = np.eye(6, dtype=np.float32)[OTHER]
+        return chances
+
+    x, y = HEAD.to_head(*np.meshgrid(np.arange(W), np.arange(H)))
+    before = person("Buzz Cut" if what == "fur hat" else "Curly Afro")
+    if what == "head wrap":
+        before[(before.max(axis=2) < 105) & (y < -0.9)] = colour
+    elif what == "cap in the hair":                                                         # as in a photo taken from slightly above
+        cv2.ellipse(before, pixel(0, -1.55), (int(0.50 * HEAD.unit), int(0.30 * HEAD.unit)), 0, 0, 360, colour, -1)
+    else:
+        before[(np.hypot(x / 1.5, (y + 1.1) / 1.0) < 1) & (y < -0.75)] = colour
+        for turn in np.linspace(-1.35, 1.35, 60):
+            start, end = ((r * 1.5 * np.sin(turn), -1.1 - r * np.cos(turn)) for r in (0.95, 1.22))
+            cv2.line(before, pixel(*start), pixel(*end), (170, 150, 120), 1)
+    painter = Painter()
+    after, report = PhotoHair(finder_of_things, painter).change(before, HEAD, "Undercut", COLOURS["Black"])
+    assert report["head_covered"] and np.array_equal(after, before) and not painter.jobs
 
 
 # ---- The person's own hair, for the image model to look at ----
@@ -460,6 +693,55 @@ def test_painted_skin_takes_the_tone_of_the_skin_right_beside_it():
     known = np.broadcast_to(np.arange(120) < 60, (60, 120))
     corrected = even_out(painted, photo, known, 24, kinds, kinds)
     assert np.abs(corrected[:, 64:75] - photo[:, 64:75]).max() < 8
+
+
+def test_the_forehead_does_not_glow_orange_beside_the_new_hair():
+    """The image model likes to paint a warm edge where skin meets hair, warmer than anything in this face."""
+    x, y = HEAD.to_head(*np.meshgrid(np.arange(W), np.arange(H)))
+    upper_face = (np.abs(x) < 1.0) & (y > -1.2) & (y < 0)
+    colourful = lambda photo: np.linalg.norm(to_lab(photo)[..., 1:], axis=2)
+
+    class PaintsWarmSkin(Painter):
+        def __call__(self, picture, *settings):
+            painted = super().__call__(picture, *settings)
+            skin = upper_face & (picture.max(axis=2) > 130)
+            painted[skin] = np.clip(painted[skin] * (1.06, 0.80, 0.55), 0, 255)
+            self.warmest = colourful(painted)[skin].max()
+            return painted
+
+    painter = PaintsWarmSkin()
+    after, report, _ = change(person("Buzz Cut"), "Long Wavy", painter=painter)
+    skin = upper_face & (finder(after)[..., FACE] > 0.9)
+    usual = colourful(person())[upper_face].max()
+    assert not report["took_off_old_hair"] and skin.sum() > 1000 and painter.warmest > usual + 15
+    assert (colourful(after)[skin] > usual + 4).mean() < 0.01
+
+
+def test_painted_skin_does_not_get_paler_than_the_skin_beside_it():
+    """In a bright photo the lightest skin has hardly any colour. Painted skin that is as light still has to match its surroundings."""
+    x = np.mgrid[0:80, 0:200][1]
+    photo = np.where((x < 100)[..., None], np.uint8([250, 238, 228]), np.uint8([226, 164, 122]))      # overexposed on the left
+    painted = np.full((80, 200, 3), (244, 186, 146), np.uint8)                                          # beside the darker skin on the right
+    own, strip = x < 150, np.zeros((80, 200), np.float32)
+    strip[:, 150:] = 1
+    calmed = calm_skin(painted, photo, own, strip, 60)[:, 155:].clip(0, 255).astype(np.uint8)
+    assert np.abs(calmed.astype(int) - painted[:, 155:]).max() <= 6
+
+
+@pytest.mark.parametrize("style, tilt", [(style, 0) for style in CATALOG] + [("Curly Afro", 14), ("Loose Curls", -14), ("Man Bun", 14)])
+def test_hair_on_a_big_turned_or_tilted_head_is_not_cut_off(style, tilt):
+    """Hair that reaches the side of the painted part of the photo would end there in a straight line."""
+    class Remembers(Painter):
+        def __call__(self, picture, mask, *settings):
+            self.mask = mask.copy()
+            return super().__call__(picture, mask, *settings)
+
+    wall, painter = 200, Remembers()
+    photo = np.pad(person(), ((wall, wall), (wall, wall), (0, 0)), mode="edge")
+    head = LandmarkResult(eyes=(HEAD.eyes[0] + wall - 0.3 * HEAD.unit, HEAD.eyes[1] + wall), unit=HEAD.unit / 1.12, tilt=tilt)
+    PhotoHair(finder, painter).change(photo, head, style)
+    assert painter.mask.sum() > 500
+    assert not (painter.mask[0].any() or painter.mask[:, 0].any() or painter.mask[:, -1].any())
 
 
 def test_no_bald_spot_is_left_at_the_back_of_a_turned_head():

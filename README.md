@@ -17,27 +17,30 @@ Upload a photo and see yourself with another hairstyle, in your own hair colour 
 
 It works in the same order as a hairdresser:
 
-1. **Look.** A small network from Google marks hair, skin, clothes and glasses. The eyes give the position, size and lean of the head. Beards count as part of the face, braids from behind the neck as part of the hair.
-2. **Take off.** If the old hair is bigger than the new style, it is removed first. An image model (Stable Diffusion inpainting) paints what was behind it, starting from a rough picture with wall, shoulders and clothes in their places. Loose strands lying on the face or on clothes are found and cleaned off as well.
+1. **Look.** A small network from Google marks hair, skin, clothes and glasses. The eyes give the position, size and lean of the head. Beards count as part of the face, braids from behind the neck as part of the hair. Dyed, frizzy hair can look like a hat to that network. It counts as hair if there is more hair above it, if it is scattered over the head, and if the network knows it in a second look in plain brown.
+2. **Take off.** If the old hair is bigger than the new style, it is removed first. An image model (Stable Diffusion inpainting) paints what was behind it, starting from a rough picture with wall, shoulders and clothes in their places. Loose strands lying on the face or on clothes are found and cleaned off as well. A plain wall gets its own colour back, worked out from the part that can be seen, so the outline of the old hair hardly shows.
 3. **Put on.** A drawing of the new style, scaled to this head, shows the image model where hair goes. **While it paints, the model looks at the person's own hair** and takes over its texture, thickness and shine, so the result does not look like someone else's hair.
-4. **Match.** By default the new hair gets the light and colour of the person's own hair, from its shadows to its highlights. There are seven other colours to choose from; the model then looks at the person's hair in that colour.
-5. **Check.** If old hair is left, bare skin appears where there were clothes, something odd stands in the background, or the new style or its colour did not come out, the app paints that part again.
+4. **Match.** By default the new hair gets the light and colour of the person's own hair, from its shadows to its highlights. When dyed hair is cut short, only its undyed roots count. Skin that is painted beside the hair gets no more colour than this person's own skin, because the image model likes to paint an orange edge there. There are seven other colours to choose from; the model then looks at the person's hair in that colour.
+5. **Check.** If old hair is left, bare skin appears where there were clothes, the bald head has a colour that this person's skin never has, something odd stands in the background, or the new style or its colour did not come out, the app paints that part again, up to three times. A wrong skin colour that is still there after that is corrected.
 
-The eyes, nose and mouth are copied from the photo without any change. Clothes that can be seen stay as well, except close to the old and the new hair. The app leaves a hat or a headscarf alone and says so.
+The eyes, nose and mouth are copied from the photo without any change. Clothes that can be seen stay as well, except close to the old and the new hair. The app leaves a hat, a hood or a headscarf alone and says so: in a test with 28 of them, from a turban to a fur hat, it missed one, a thin bridal veil.
 
 ### How often it works
-A script picked 12 new invented people and two random hairstyles for each. Only the first picture the app showed counts. I judged by eye whether each one looks like a real photo, so this is an opinion, not a measurement:
+A script picked 12 invented people and two random hairstyles for each. Only the first picture the app showed counts. I judged by eye whether each one looks like a real photo, so this is an opinion, not a measurement. After the fixes I did the same with 12 people the app had never seen:
 
 | | Looks real |
 |---|---|
 | First run | 15 of 24 |
-| Same people, after I fixed the causes I found | **17 of 24** |
+| Same people, after I fixed the causes I found | **20 of 24** |
+| 12 new people, first run | **20 of 24** |
 
-The seven misses: a visible line at the hairline, hair set too far back, a bald spot on a head that is turned to the side, an invented collar (twice) and a reddish edge on the forehead (twice). Judged separately, 20 of the 24 clearly show the chosen style. The other four: a buzz cut that is too long (twice), an undercut with long sides, and long straight hair that stayed wavy.
+The four misses among the first people: a visible line at the hairline, hair set too far back, and an invented collar (twice). Among the new people: a line at the hairline of a white buzz cut, brown locks in grey hair, a pink patch on the forehead, and an afro that was cut off because the head was tilted. The last two causes are fixed since, which makes it 22 of 24.
+
+Judged separately, 42 of the 48 clearly show the chosen style. The other six: a buzz cut that is too long (twice), an undercut with long sides, long straight hair that stayed wavy, a mohawk that looks more like an undercut, and a man bun without the bun.
 
 The test people come from the same image model that paints the hair, so real photos can be harder.
 
-Two things are measured. In all 24 results, every pixel of the eyes, nose and mouth is identical to the photo. And in 22 of 24, a separate face recogniser (InsightFace) finds the person before and after more alike than any two different people in the test. The other two are the woman who looks to the side.
+Two things are measured. In all 48 results, every pixel of the eyes, nose and mouth is identical to the photo. And in 46 of 48, a separate face recogniser (InsightFace) finds the person before and after more alike than any two different people in the test. The other two are the woman who looks to the side.
 
 ### Your own hair, not someone else's
 ![A woman with big curls gets a pixie cut, and a man with an afro an undercut. When the model does not look at their hair, both get straight hair. When it does, both keep their own texture](docs/own_hair.jpg)
@@ -100,7 +103,11 @@ The drawing is fitted to the eyes: their position, how far apart they are, and h
 - It works best on a clear photo taken from the front. A face seen from the side is often missed, and on a head that is turned, the hair can end too early at the back.
 - What was hidden behind the old hair is invented: ears, the sides of the face, the forehead under a fringe, or a pattern on a shirt can differ from reality.
 - Thick braids that lie on clothes can be taken for clothes, and then they stay.
+- When in doubt, the app takes something on the head for a hat and changes nothing. That can happen with a big flower in the hair, or with hair that is bleached white.
+- A tiara, a crown or a headband is not recognised, and disappears with the hair.
+- Single hairs lying on the neck are cleaned off, but not at the edge of a beard, because there they look just like it.
 - The new hair follows the person's own texture, so very curly hair keeps some of its waves in "Long Straight", and a buzz cut can come out a little too long.
+- A buzz cut on blonde or white hair can show a line at the hairline.
 - Results vary. If one looks wrong, another try often fixes it.
 - The face shape is a rough estimate from the proportions of the face.
 
@@ -118,13 +125,13 @@ pip install -r requirements-photo.txt
 python tools/get_photo_models.py    # once, 2.2 GB
 python server.py
 ```
-On a laptop RTX 3060, a new style takes about 12 seconds, or about 22 when the old hair has to come off first.
+On a laptop RTX 3060, a new style takes about 12 seconds, or about 20 when the old hair has to come off first. It takes longer when a part has to be painted again.
 
 The trained weights (`data/best_model_weights.json`) are included. To retrain on your own labelled folders in `data/dataset/<class>/`, run `python main.py --train`.
 
 ## Tests
 ```bash
-python -m pytest -q tests    # 102 tests: face finding, hair placement, photo mode, colours, the whole app
+python -m pytest -q tests    # 140 tests: face finding, hair placement, photo mode, colours, the whole app
 ```
 The rules of photo mode are tested with small stand-ins for the two networks, so the tests need no graphics card and no download. Two of the rules: the eyes, nose and mouth must stay identical, pixel for pixel, and nobody loses their clothes.
 

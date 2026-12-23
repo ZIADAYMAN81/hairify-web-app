@@ -109,7 +109,6 @@ body {
     padding: 20px;
     display: flex;
     flex-direction: column;
-    overflow: hidden;
     position: relative;
     opacity: 0; /* Hidden by default */
     transform: scale(0.9);
@@ -131,7 +130,8 @@ body {
     justify-content: center;
     border: 2px dashed rgba(255,255,255,0.2);
     border-radius: 12px;
-    background-size: cover;
+    background-size: contain; /* the whole photo, so no hair is cut off */
+    background-repeat: no-repeat;
     background-position: center;
     position: relative;
 }
@@ -197,15 +197,27 @@ body {
 }
 
 /* Mock Results */
+/* The report stands next to the photo, never on top of it */
 #result-overlay {
     position: absolute;
-    bottom: 20px;
-    left: 0;
-    width: 100%;
+    top: 0;
+    left: calc(100% + 42px);
+    width: 290px;
     text-align: center;
-    background: rgba(0, 0, 0, 0.7);
-    padding: 10px 0;
     z-index: 10;
+}
+
+@media (max-width: 1080px) {
+    body {
+        overflow-y: auto;
+    }
+
+    #result-overlay {
+        top: calc(100% + 36px);
+        left: 0;
+        width: 100%;
+        padding-bottom: 24px;
+    }
 }
 
 .success-text {

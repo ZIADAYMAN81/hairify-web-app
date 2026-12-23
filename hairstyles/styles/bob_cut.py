@@ -1,77 +1,21 @@
-"""bob_cut.py — Chin-length bob hairstyle overlay."""
+"""bob_cut.py — Straight hair cut at the jaw."""
 
-import numpy as np
 from hairstyles.base_style import HairstyleBase
-from utils.geometry import fill_polygon, cubic_bezier, fill_ellipse
+from hairstyles.strands import back_hair, long_hair
 
 
 class BobCut(HairstyleBase):
     name = "Bob Cut"
-    description = "Classic chin-length straight bob"
+    description = "Classic chin-length bob"
     gender = "female"
     length = "medium"
-    default_color = (50, 25, 10)
-    thumb_bg = (25, 15, 35)
+    default_color = (54, 38, 31)
+    thumb_bg = (30, 20, 40)
+    seed = 9
 
-    def generate_overlay(self, width: int, height: int) -> np.ndarray:
-        canvas = self.blank(width, height)
-        c = self.default_color
-        W, H = width, height
-
-        # ---- Top cap (ellipse covering top of head) ----
-        fill_ellipse(canvas, W // 2, int(H * 0.22), int(W * 0.42), int(H * 0.22),
-                     c, alpha=1.0)
-
-        # ---- Left side panel ----
-        left = [
-            (W * 0.08, H * 0.20),
-            (W * 0.05, H * 0.55),
-            (W * 0.10, H * 0.72),
-            (W * 0.22, H * 0.75),
-            (W * 0.35, H * 0.70),
-            (W * 0.40, H * 0.40),
-            (W * 0.30, H * 0.10),
-            (W * 0.15, H * 0.08),
-        ]
-        fill_polygon(canvas, left, c, alpha=1.0)
-
-        # ---- Right side panel ----
-        right = [
-            (W * 0.92, H * 0.20),
-            (W * 0.95, H * 0.55),
-            (W * 0.90, H * 0.72),
-            (W * 0.78, H * 0.75),
-            (W * 0.65, H * 0.70),
-            (W * 0.60, H * 0.40),
-            (W * 0.70, H * 0.10),
-            (W * 0.85, H * 0.08),
-        ]
-        fill_polygon(canvas, right, c, alpha=1.0)
-
-        # ---- Top fill (crown) ----
-        crown = [
-            (W * 0.20, H * 0.02),
-            (W * 0.50, H * 0.00),
-            (W * 0.80, H * 0.02),
-            (W * 0.85, H * 0.12),
-            (W * 0.50, H * 0.08),
-            (W * 0.15, H * 0.12),
-        ]
-        fill_polygon(canvas, crown, c, alpha=1.0)
-
-        # ---- Bottom fringe line (straight bob edge) ----
-        fringe = [
-            (W * 0.10, H * 0.70),
-            (W * 0.22, H * 0.76),
-            (W * 0.50, H * 0.78),
-            (W * 0.78, H * 0.76),
-            (W * 0.90, H * 0.70),
-            (W * 0.90, H * 0.74),
-            (W * 0.78, H * 0.80),
-            (W * 0.50, H * 0.82),
-            (W * 0.22, H * 0.80),
-            (W * 0.10, H * 0.74),
-        ]
-        fill_polygon(canvas, fringe, c, alpha=1.0)
-
-        return canvas
+    def draw(self, canvas, rng):
+        for side in (-1, 1):
+            back_hair(canvas, rng, side, bottom=1.45, outer=1.1)
+            long_hair(canvas, rng, side, wave=0.018, waves=1.2, frizz=0.014, ends=(0.965, 1.0),
+                      inner=[(0, -1.10), (0.34, -1.07), (0.76, -0.68), (0.98, 0), (1.03, 0.7), (0.94, 1.30), (0.82, 1.62)],
+                      outer=[(-0.10, -1.88), (0.52, -1.93), (1.08, -1.54), (1.42, -0.75), (1.55, 0.2), (1.46, 1.05), (1.16, 1.66)])

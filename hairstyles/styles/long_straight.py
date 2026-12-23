@@ -1,72 +1,21 @@
-"""long_straight.py — Shoulder-length straight hair overlay."""
+"""long_straight.py — Long straight hair with a centre parting."""
 
-import numpy as np
 from hairstyles.base_style import HairstyleBase
-from utils.geometry import fill_polygon, fill_ellipse
+from hairstyles.strands import back_hair, long_hair
 
 
 class LongStraight(HairstyleBase):
     name = "Long Straight"
-    description = "Sleek, shoulder-length straight hair"
+    description = "Sleek hair past the shoulders"
     gender = "female"
     length = "long"
-    default_color = (35, 18, 8)
+    default_color = (62, 42, 31)
     thumb_bg = (22, 14, 32)
+    seed = 3
 
-    def generate_overlay(self, width: int, height: int) -> np.ndarray:
-        canvas = self.blank(width, height)
-        c = self.default_color
-        W, H = width, height
-
-        # ---- Crown cap ----
-        fill_ellipse(canvas, W // 2, int(H * 0.16),
-                     int(W * 0.42), int(H * 0.18), c, alpha=1.0)
-
-        # ---- Left long panel ----
-        left = [
-            (W * 0.08, H * 0.14),
-            (W * 0.04, H * 0.55),
-            (W * 0.06, H * 0.95),
-            (W * 0.18, H * 0.96),
-            (W * 0.24, H * 0.90),
-            (W * 0.28, H * 0.55),
-            (W * 0.30, H * 0.25),
-            (W * 0.22, H * 0.08),
-        ]
-        fill_polygon(canvas, left, c, alpha=1.0)
-
-        # ---- Right long panel ----
-        right = [
-            (W * 0.92, H * 0.14),
-            (W * 0.96, H * 0.55),
-            (W * 0.94, H * 0.95),
-            (W * 0.82, H * 0.96),
-            (W * 0.76, H * 0.90),
-            (W * 0.72, H * 0.55),
-            (W * 0.70, H * 0.25),
-            (W * 0.78, H * 0.08),
-        ]
-        fill_polygon(canvas, right, c, alpha=1.0)
-
-        # ---- Top fill ----
-        top = [
-            (W * 0.22, H * 0.02),
-            (W * 0.50, H * 0.00),
-            (W * 0.78, H * 0.02),
-            (W * 0.82, H * 0.12),
-            (W * 0.50, H * 0.07),
-            (W * 0.18, H * 0.12),
-        ]
-        fill_polygon(canvas, top, c, alpha=1.0)
-
-        # ---- Centre parting line (slightly lighter) ----
-        part_color = (c[0] + 20, c[1] + 10, c[2] + 5)
-        part = [
-            (W * 0.47, H * 0.00),
-            (W * 0.53, H * 0.00),
-            (W * 0.53, H * 0.18),
-            (W * 0.47, H * 0.18),
-        ]
-        fill_polygon(canvas, part, part_color, alpha=0.5)
-
-        return canvas
+    def draw(self, canvas, rng):
+        for side in (-1, 1):
+            back_hair(canvas, rng, side, bottom=3.0)
+            long_hair(canvas, rng, side, wave=0.022, waves=1.4, frizz=0.018,
+                      inner=[(0, -1.10), (0.34, -1.07), (0.76, -0.68), (0.98, 0), (1.02, 0.8), (0.97, 1.6), (0.96, 2.4), (0.92, 3.2)],
+                      outer=[(-0.10, -1.86), (0.50, -1.90), (1.04, -1.52), (1.36, -0.75), (1.47, 0.3), (1.52, 1.3), (1.50, 2.3), (1.30, 3.3)])

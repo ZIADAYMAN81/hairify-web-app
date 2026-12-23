@@ -1,53 +1,30 @@
-"""undercut.py — Faded sides with longer top hairstyle overlay."""
+"""undercut.py — Clipped sides under longer hair brushed up and over."""
 
 import numpy as np
+
 from hairstyles.base_style import HairstyleBase
-from utils.geometry import fill_polygon, fill_ellipse
+from hairstyles.strands import combed_hair, hairline, stubble, undercoat
 
 
 class Undercut(HairstyleBase):
     name = "Undercut"
-    description = "Faded sides with swept longer top"
+    description = "Faded sides with long hair brushed back on top"
     gender = "male"
-    length = "medium"
-    default_color = (45, 25, 10)
-    thumb_bg = (22, 14, 32)
+    length = "short"
+    default_color = (66, 47, 37)
+    thumb_bg = (20, 14, 28)
+    seed = 6
 
-    def generate_overlay(self, width: int, height: int) -> np.ndarray:
-        canvas = self.blank(width, height)
-        c = self.default_color
-        W, H = width, height
-        fade = (max(0, c[0] - 20), max(0, c[1] - 10), max(0, c[2] - 5))
-
-        left_fade = [
-            (W * 0.04, H * 0.20), (W * 0.02, H * 0.55),
-            (W * 0.10, H * 0.62), (W * 0.20, H * 0.55),
-            (W * 0.24, H * 0.35), (W * 0.16, H * 0.12),
-        ]
-        fill_polygon(canvas, left_fade, fade, alpha=0.70)
-
-        right_fade = [
-            (W * 0.96, H * 0.20), (W * 0.98, H * 0.55),
-            (W * 0.90, H * 0.62), (W * 0.80, H * 0.55),
-            (W * 0.76, H * 0.35), (W * 0.84, H * 0.12),
-        ]
-        fill_polygon(canvas, right_fade, fade, alpha=0.70)
-
-        top = [
-            (W * 0.20, H * 0.02), (W * 0.50, H * 0.00),
-            (W * 0.82, H * 0.04), (W * 0.80, H * 0.28),
-            (W * 0.62, H * 0.32), (W * 0.50, H * 0.30),
-            (W * 0.22, H * 0.28),
-        ]
-        fill_polygon(canvas, top, c, alpha=1.0)
-
-        fill_ellipse(canvas, W // 2, int(H * 0.14),
-                     int(W * 0.38), int(H * 0.15), c, alpha=1.0)
-
-        sweep = [
-            (W * 0.45, H * 0.02), (W * 0.80, H * 0.06),
-            (W * 0.78, H * 0.14), (W * 0.50, H * 0.10),
-        ]
-        lighter = (min(255, c[0] + 25), min(255, c[1] + 12), c[2])
-        fill_polygon(canvas, sweep, lighter, alpha=0.50)
-        return canvas
+    def draw(self, canvas, rng):
+        stubble(canvas, rng, 13000, density=lambda x, y: np.where(
+            (np.abs(x) > 0.74) | (y > -0.75), 0.25 + 0.75 * np.clip((-0.1 - y) / 0.8, 0, 1), 1))
+        undercoat(canvas, 0.18, where=lambda x, y: (np.abs(x) < 0.82) & (y < -0.85))
+        # The top is brushed up from the forehead and over to one side; rows further back stand behind
+        n = 7600
+        u, back = rng.uniform(-1, 1, n), rng.uniform(0, 1, n) ** 1.4
+        x = 0.82 * u
+        y = hairline(x) - 0.60 * back * (1 - 0.35 * np.abs(u))
+        tip = np.stack([0.80 * x + 0.34 + rng.normal(0, 0.06, n),
+                        -1.98 + 0.36 * (0.80 * x + 0.12) ** 2 - 0.05 * back + rng.normal(0, 0.05, n)], axis=1)
+        middle = np.stack([x + 0.10 * u - 0.06, (y + tip[:, 1]) / 2 - 0.26], axis=1)
+        combed_hair(canvas, rng, np.stack([x, y], axis=1), middle, tip, shine_at=0.42, depth=1.0 - 0.7 * back)

@@ -214,6 +214,9 @@ processBtn.addEventListener('click', async () => {
                     <div style="color: #4ade80; font-weight: bold; font-size: 0.95rem; margin-top: 10px; line-height: 1.3;">
                         Suggestion: ${data.recommended_style} hair is the perfect match for your ${data.face_shape} features!
                     </div>
+                    ${data.face_found ? '' : `<div style="color: #fbbf24; font-size: 0.85rem; margin-top: 8px; line-height: 1.3;">
+                        No face found, so the hairstyle is only a guess. Try a clear photo taken from the front.
+                    </div>`}
                 </div>
             `;
             resultOverlay.classList.remove('hidden');

@@ -1,5 +1,6 @@
 numpy>=1.21
-Pillow>=9.0
+Pillow>=10.1
+opencv-python-headless>=4.5,<5   # version 5 no longer includes the face finder used here
 Flask>=2.2
 flask-cors>=4.0   # optional: only needed when the UI is served from another origin
 pytest>=7.0       # tests

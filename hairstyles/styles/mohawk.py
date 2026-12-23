@@ -1,38 +1,23 @@
-"""mohawk.py — Mohawk hairstyle overlay."""
+"""mohawk.py — A raised strip of hair with clipped sides."""
 
 import numpy as np
+
 from hairstyles.base_style import HairstyleBase
-from utils.geometry import fill_polygon, fill_ellipse
+from hairstyles.strands import short_hair, stubble
 
 
 class Mohawk(HairstyleBase):
     name = "Mohawk"
     description = "Central raised ridge with shaved sides"
-    gender = "male"
+    gender = "unisex"
     length = "medium"
-    default_color = (30, 15, 5)
+    default_color = (62, 45, 36)
     thumb_bg = (18, 10, 28)
+    seed = 6
 
-    def generate_overlay(self, width: int, height: int) -> np.ndarray:
-        canvas = self.blank(width, height)
-        c = self.default_color
-        W, H = width, height
-
-        # Central strip
-        strip = [
-            (W * 0.40, H * 0.60), (W * 0.60, H * 0.60),
-            (W * 0.58, H * 0.00), (W * 0.42, H * 0.00),
-        ]
-        fill_polygon(canvas, strip, c, alpha=1.0)
-
-        # Spiky top (triangle peaks)
-        for i, px in enumerate([0.44, 0.50, 0.56]):
-            tip_y = -0.06 - i * 0.02 if i == 1 else -0.03
-            spike = [
-                (W * (px - 0.06), H * 0.10),
-                (W * px,          H * tip_y),
-                (W * (px + 0.06), H * 0.10),
-            ]
-            fill_polygon(canvas, spike, c, alpha=1.0)
-
-        return canvas
+    def draw(self, canvas, rng):
+        stubble(canvas, rng, 13000, density=lambda x, y: 0.30 + 0.45 * np.clip((-0.2 - y) / 0.8, 0, 1))
+        n = 5200
+        x, y = rng.normal(0, 0.135, n).clip(-0.30, 0.30), rng.uniform(-1.66, -1.0, n)
+        short_hair(canvas, rng, x, y, dx=1.5 * x + rng.normal(0, 0.10, n), dy=np.full(n, -1.0),
+                   length=(1.12 + 0.38 * (y + 1.0)) * rng.uniform(0.70, 1.08, n), bend=0.16, depth=0.5, gloss=0.8)

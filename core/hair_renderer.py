@@ -1,25 +1,24 @@
 """
-hair_renderer.py — Composites a hairstyle overlay onto a photo.
+hair_renderer.py — Composites a hairstyle onto a photo.
 
 Steps:
-  1. Scale + translate the overlay to match landmark positions
+  1. Scale, move and lean the hairstyle to fit the head
      (warp_affine with bilinear interpolation — from scratch)
-  2. Feather the edges with a Gaussian blur on the alpha channel
-  3. Alpha-composite overlay onto the base photo
-  4. Optionally add a soft root shadow
+  2. Soften the edges with a Gaussian blur on the alpha channel
+  3. Optionally let the hair cast a soft shadow on the face and neck
+  4. Alpha-composite the hair onto the photo
 """
 
+import cv2
 import numpy as np
-from typing import Tuple, Optional
+from typing import Tuple
 
-from utils.math_utils import (
-    gaussian_blur, make_scale_translate_matrix, warp_affine, clamp_array
-)
+from utils.math_utils import gaussian_blur, make_scale_translate_matrix, warp_affine
 from core.landmark_finder import LandmarkResult
 
 
 # ---------------------------------------------------------------------------
-# Main rendering function
+# Main rendering functions
 # ---------------------------------------------------------------------------
 
 def render_hair(base: np.ndarray,
@@ -28,63 +27,82 @@ def render_hair(base: np.ndarray,
                 offset_x: float = 0.0,
                 offset_y: float = 0.0,
                 scale: float = 1.0,
-                feather_sigma: float = 2.0,
+                feather_sigma: float = 0.6,
                 shadow: bool = True) -> np.ndarray:
     """
-    Composite a hairstyle overlay onto a base photo.
+    Put a hairstyle on the person in a photo.
 
     Parameters
     ----------
     base        : (H, W, 4) RGBA uint8 — the user's photo
-    overlay     : (H, W, 4) RGBA uint8 — the hairstyle (procedurally generated)
+    overlay     : (H, W, 4) RGBA uint8 — the hairstyle, from HairstyleBase.generate_overlay
     landmarks   : LandmarkResult from landmark_finder
     offset_x/y  : manual pixel nudge (for drag-to-reposition)
     scale       : additional scale factor applied on top of auto-fit
     feather_sigma: Gaussian sigma for edge softening
-    shadow      : whether to add a root shadow ellipse
+    shadow      : whether the hair darkens the skin next to it
 
     Returns
     -------
     (H, W, 4) RGBA uint8 composited image
     """
-    img_h, img_w = base.shape[:2]
-
-    # ---- 1. Determine target overlay position & size ----
-    ov_x = landmarks.overlay_x + offset_x
-    ov_y = landmarks.overlay_y + offset_y
-    ov_w = landmarks.overlay_w * scale
-    ov_h = landmarks.overlay_h * scale
-
-    # Clamp to image bounds (allow partial overlap)
-    ov_w = min(ov_w, img_w * 1.5)
-    ov_h = min(ov_h, img_h * 1.2)
-
-    # ---- 2. Warp overlay to target position ----
-    src_h, src_w = overlay.shape[:2]
-    if src_w == 0 or src_h == 0:
-        return base.copy()
-
-    sx = ov_w / src_w
-    sy = ov_h / src_h
-    tx = ov_x
-    ty = ov_y
-
-    M = make_scale_translate_matrix(sx, sy, tx, ty)
-    warped_f = warp_affine(overlay.astype(np.float64), M, (img_w, img_h))
-    warped = np.clip(warped_f, 0, 255).astype(np.uint8)
-
-    # ---- 3. Feather alpha channel ----
-    alpha_f = warped[:, :, 3:4].astype(np.float64)
-    alpha_blurred = gaussian_blur(alpha_f, sigma=feather_sigma, radius=int(feather_sigma * 2))
-    warped[:, :, 3] = np.clip(alpha_blurred[:, :, 0], 0, 255).astype(np.uint8)
-
-    # ---- 4. Optional root shadow ----
+    hair = place_hair(overlay, landmarks, base.shape[1::-1], offset_x, offset_y, scale, feather_sigma)
     if shadow:
-        warped = _add_root_shadow(warped, landmarks, offset_x, offset_y, img_w, img_h)
+        base = cast_shadow(base, hair, landmarks)
+    return alpha_composite(base, hair)
 
-    # ---- 5. Alpha composite ----
-    result = alpha_composite(base, warped)
-    return result
+
+def place_hair(overlay: np.ndarray,
+               landmarks: LandmarkResult,
+               out_size: Tuple[int, int],
+               offset_x: float = 0.0,
+               offset_y: float = 0.0,
+               scale: float = 1.0,
+               feather_sigma: float = 0.6) -> np.ndarray:
+    """The hairstyle alone, fitted to the head, on a transparent canvas of out_size (W, H)."""
+    img_w, img_h = out_size
+    placed = np.zeros((img_h, img_w, 4), dtype=np.uint8)
+
+    # A drawing much larger than its place in the photo is averaged down first, to keep the strands smooth
+    shrink = np.hypot(*landmarks.overlay_matrix(*overlay.shape[1::-1])[:2, 0]) * scale
+    if shrink < 1 / 1.5:
+        overlay = cv2.resize(overlay, None, fx=shrink, fy=shrink, interpolation=cv2.INTER_AREA)
+
+    # Fit to the head, then the manual adjustments: grow around the eyes, and nudge
+    h, w = overlay.shape[:2]
+    ex, ey = landmarks.eyes
+    adjust = make_scale_translate_matrix(scale, scale, ex * (1 - scale) + offset_x, ey * (1 - scale) + offset_y)
+    M = adjust @ landmarks.overlay_matrix(w, h)
+
+    # Only the part of the photo under the hairstyle needs work
+    corners = (M @ np.array([[0, w, 0, w], [0, 0, h, h], [1, 1, 1, 1]]))[:2]
+    pad = int(3 * feather_sigma) + 1
+    x0, y0 = np.maximum(corners.min(axis=1).astype(int) - pad, 0)
+    x1, y1 = np.minimum(corners.max(axis=1).astype(int) + pad, (img_w, img_h))
+    if x1 <= x0 or y1 <= y0:
+        return placed
+    M = make_scale_translate_matrix(1, 1, -x0, -y0) @ M
+    part = warp_affine(overlay.astype(np.float64), M, (x1 - x0, y1 - y0))
+    if feather_sigma > 0:
+        part[:, :, 3:4] = gaussian_blur(part[:, :, 3:4], sigma=feather_sigma, radius=max(1, int(feather_sigma * 2)))
+    placed[y0:y1, x0:x1] = np.clip(part, 0, 255).astype(np.uint8)
+    return placed
+
+
+def cast_shadow(photo: np.ndarray, hair: np.ndarray, landmarks: LandmarkResult, strength: float = 0.42) -> np.ndarray:
+    """Darken the face, neck and shoulders next to the hair, so it looks like it is really there."""
+    unit = landmarks.unit
+    dark = np.roll(hair[:, :, 3] / 255.0, (int(0.07 * unit), int(0.03 * unit)), axis=(0, 1))
+    dark = cv2.GaussianBlur(dark, (0, 0), max(0.11 * unit, 0.5))
+    # Not the wall behind the person: inside the face oval, on the neck, or on the shoulders
+    ys, xs = np.mgrid[0:photo.shape[0], 0:photo.shape[1]]
+    x, y = landmarks.to_head(xs, ys)
+    face = np.hypot(x / 1.05, (y - 0.25) / 1.50) < 1
+    person = (face | ((np.abs(x) < 0.55) & (y > 1.0)) | (y > 2.6)).astype(float)
+    dark = dark * cv2.GaussianBlur(person, (0, 0), max(0.08 * unit, 0.5))
+    out = photo.copy()
+    out[:, :, :3] = np.clip(photo[:, :, :3] * (1 - strength * dark)[:, :, None], 0, 255).astype(np.uint8)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -116,48 +134,6 @@ def alpha_composite(dst: np.ndarray, src: np.ndarray) -> np.ndarray:
     out[:, :, :3] = np.clip(out_rgb, 0, 255).astype(np.uint8)
     out[:, :, 3]  = np.clip(out_a[:, :, 0] * 255.0, 0, 255).astype(np.uint8)
     return out
-
-
-# ---------------------------------------------------------------------------
-# Root shadow
-# ---------------------------------------------------------------------------
-
-def _add_root_shadow(warped: np.ndarray,
-                     landmarks: LandmarkResult,
-                     offset_x: float, offset_y: float,
-                     img_w: int, img_h: int) -> np.ndarray:
-    """
-    Add a soft elliptical shadow at the hairline root to improve realism.
-    """
-    result = warped.copy().astype(np.float64)
-    cx = int(landmarks.face_cx + offset_x)
-    root_y = int(landmarks.overlay_y + landmarks.overlay_h * 0.42 + offset_y)
-    rx = int(landmarks.face_width * 0.4)
-    ry = int(landmarks.face_height * 0.04)
-
-    shadow_layer = np.zeros((img_h, img_w, 4), dtype=np.float64)
-    # Draw a filled ellipse with partial opacity
-    y0 = max(0, root_y - ry * 2)
-    y1 = min(img_h, root_y + ry * 2)
-    for y in range(y0, y1):
-        dy = y - root_y
-        if ry == 0:
-            continue
-        frac = 1.0 - (dy / (ry * 2)) ** 2
-        if frac <= 0:
-            continue
-        hw = int(rx * (frac ** 0.5))
-        xs = max(0, cx - hw)
-        xe = min(img_w, cx + hw)
-        shadow_layer[y, xs:xe, 3] = frac * 55.0  # semi-transparent dark
-
-    # Blur the shadow
-    shadow_blurred = gaussian_blur(shadow_layer, sigma=4.0, radius=8)
-    # Add shadow behind hair (only where hair has alpha)
-    hair_alpha = warped[:, :, 3:4].astype(np.float64) / 255.0
-    extra_alpha = shadow_blurred[:, :, 3:4] * hair_alpha
-    result[:, :, 3] = np.clip(result[:, :, 3] + extra_alpha[:, :, 0], 0, 255)
-    return result.astype(np.uint8)
 
 
 # ---------------------------------------------------------------------------

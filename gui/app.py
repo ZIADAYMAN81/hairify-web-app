@@ -33,7 +33,7 @@ from hairstyles.base_style import HairstyleBase
 
 
 MAX_UNDO = 10
-OVERLAY_CANVAS_SIZE = 512   # size at which overlays are generated
+OVERLAY_CANVAS_SIZE = (640, 832)   # size at which overlays are generated
 
 
 class HairifyApp(tk.Tk):
@@ -161,15 +161,15 @@ class HairifyApp(tk.Tk):
     def _detect_and_render(self):
         img = self._base_image
         face = detect_face(img)
-        self._landmarks = find_landmarks(face.x, face.y, face.w, face.h)
+        self._landmarks = find_landmarks(face)
 
         status_text = (
-            f"Face detected (confidence {face.confidence:.0%})"
+            "Face detected"
             if face.found else
             "No face detected — using fallback placement. Drag to adjust."
         )
         color = T.SUCCESS if face.found else T.WARNING
-        conf = face.confidence if face.found else 0.3
+        conf = 1.0 if face.found else 0.3
 
         self.after(0, lambda: self._control.update_detection(
             face.found, conf, status_text))
@@ -200,7 +200,7 @@ class HairifyApp(tk.Tk):
                 return
 
             # Generate overlay at full image size resolution
-            ov_raw = self._style.generate_overlay(OVERLAY_CANVAS_SIZE, OVERLAY_CANVAS_SIZE)
+            ov_raw = self._style.generate_overlay(*OVERLAY_CANVAS_SIZE)
 
             # Apply color transfer
             color = self._control.get_color()

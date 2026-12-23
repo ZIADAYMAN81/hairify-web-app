@@ -1,84 +1,21 @@
-"""long_wavy.py — Long flowing wavy hair overlay."""
+"""long_wavy.py — Long hair with loose waves."""
 
-import numpy as np
-import math
 from hairstyles.base_style import HairstyleBase
-from utils.geometry import fill_polygon, fill_ellipse, cubic_bezier
+from hairstyles.strands import back_hair, long_hair
 
 
 class LongWavy(HairstyleBase):
     name = "Long Wavy"
-    description = "Flowing mid-back wavy hair"
+    description = "Flowing waves past the shoulders"
     gender = "female"
     length = "long"
-    default_color = (55, 28, 10)
+    default_color = (104, 68, 43)
     thumb_bg = (28, 15, 35)
+    seed = 5
 
-    def generate_overlay(self, width: int, height: int) -> np.ndarray:
-        canvas = self.blank(width, height)
-        c = self.default_color
-        W, H = width, height
-
-        # ---- Crown ----
-        fill_ellipse(canvas, W // 2, int(H * 0.15),
-                     int(W * 0.43), int(H * 0.17), c, alpha=1.0)
-
-        top = [
-            (W * 0.20, H * 0.01),
-            (W * 0.50, H * 0.00),
-            (W * 0.80, H * 0.01),
-            (W * 0.82, H * 0.10),
-            (W * 0.50, H * 0.06),
-            (W * 0.18, H * 0.10),
-        ]
-        fill_polygon(canvas, top, c, alpha=1.0)
-
-        # ---- Left wavy panel ----
-        # Build wavy outline using sinusoidal x offset
-        left_pts = []
-        for i in range(30):
-            t = i / 29.0
-            y = H * (0.10 + t * 0.88)
-            wave = math.sin(t * math.pi * 3.5) * W * 0.04
-            x = W * 0.06 + wave
-            left_pts.append((x, y))
-        # Close the polygon on the inside
-        for i in range(29, -1, -1):
-            t = i / 29.0
-            y = H * (0.10 + t * 0.88)
-            wave = math.sin(t * math.pi * 3.5) * W * 0.02
-            x = W * 0.26 + wave
-            left_pts.append((x, y))
-        fill_polygon(canvas, left_pts, c, alpha=1.0)
-
-        # ---- Right wavy panel ----
-        right_pts = []
-        for i in range(30):
-            t = i / 29.0
-            y = H * (0.10 + t * 0.88)
-            wave = math.sin(t * math.pi * 3.5 + 1.0) * W * 0.04
-            x = W * 0.94 - wave
-            right_pts.append((x, y))
-        for i in range(29, -1, -1):
-            t = i / 29.0
-            y = H * (0.10 + t * 0.88)
-            wave = math.sin(t * math.pi * 3.5 + 1.0) * W * 0.02
-            x = W * 0.74 - wave
-            right_pts.append((x, y))
-        fill_polygon(canvas, right_pts, c, alpha=1.0)
-
-        # ---- Strand highlights (semi-transparent lighter lines) ----
-        highlight = (min(255, c[0] + 35), min(255, c[1] + 18), min(255, c[2] + 8))
-        for offset in [0.32, 0.68]:
-            strand = []
-            for i in range(20):
-                t = i / 19.0
-                y = H * (0.05 + t * 0.85)
-                x = W * offset + math.sin(t * math.pi * 4) * W * 0.02
-                strand.append((int(x), int(y)))
-            for pt in strand:
-                x, y = pt
-                if 0 <= x < W and 0 <= y < H and canvas[y, x, 3] > 0:
-                    canvas[y, x] = (*highlight, 160)
-
-        return canvas
+    def draw(self, canvas, rng):
+        for side in (-1, 1):
+            back_hair(canvas, rng, side, bottom=2.8, outer=1.4, wave=0.06)
+            long_hair(canvas, rng, side, locks=80, per_lock=38, wave=0.115, waves=3.1, frizz=0.022, lock_width=0.085,
+                      inner=[(0, -1.10), (0.34, -1.07), (0.78, -0.68), (1.0, 0), (1.06, 0.8), (1.02, 1.6), (1.04, 2.4), (0.98, 3.1)],
+                      outer=[(-0.10, -1.91), (0.55, -1.96), (1.14, -1.56), (1.52, -0.75), (1.70, 0.3), (1.80, 1.3), (1.80, 2.3), (1.55, 3.2)])

@@ -1,21 +1,23 @@
 import os
-import json
 import base64
+import threading
 import numpy as np
 from flask import Flask, request, jsonify, send_from_directory
 try:
     from flask_cors import CORS  # optional: only needed if the UI is served from another origin
 except ImportError:
     CORS = None
-from PIL import Image
-import io
+from PIL import Image, ImageOps
 
 # Import Hairify Core
-from core.image_loader import load_image, save_image
+from core.image_loader import save_image
 from core.neural_network import NeuralNetwork
-from core.overlay import overlay_hairstyle, load_rgba_image, remove_hair
-from core.face_detector import detect_face
+from core.face_detector import detect_face, face_proportions
+from core.hair_color import natural_hair_color
+from core.hair_renderer import alpha_composite, cast_shadow, place_hair
+from core.landmark_finder import find_landmarks
 from core.recommender import get_face_shape, recommend_style
+from hairstyles.style_catalog import CATALOG
 
 app = Flask(__name__, static_folder='web', static_url_path='')
 if CORS:
@@ -25,8 +27,12 @@ if CORS:
 UPLOAD_FOLDER = 'data/input'
 OUTPUT_FOLDER = 'data/output'
 WEIGHTS_PATH = 'data/best_model_weights.json'
-HAIRSTYLES_FOLDER = 'data/hairstyles'
 CLASS_NAMES = ["coily", "curly", "straight", "wavy"]
+MAX_SIDE = 1200  # longest side of the photo the app works on, in pixels
+
+# Recommended hair type -> hairstyle, and the size it is drawn at
+STYLES = {"straight": "Long Straight", "wavy": "Long Wavy", "curly": "Loose Curls", "coily": "Curly Afro"}
+HAIR_SIZE = (640, 832)
 
 # Ensure directories exist
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
@@ -38,6 +44,26 @@ def get_network():
     nn = NeuralNetwork([12288, 64, 4])
     nn.load_weights(WEIGHTS_PATH)
     return nn
+
+def open_photo(path):
+    """The photo the right way up (phones store the rotation separately) and no larger than needed."""
+    photo = ImageOps.exif_transpose(Image.open(path)).convert('RGB')
+    photo.thumbnail((MAX_SIDE, MAX_SIDE))
+    return photo
+
+def fit_hairstyle(photo, hair_type):
+    """
+    Choose a hairstyle for the person in the photo (H, W, 4) and place it on their head, in their own
+    hair colour. Returns the hair alone, the size of the photo, where the head is, and what was found.
+    """
+    face = detect_face(photo)
+    face_shape = get_face_shape(*face_proportions(photo[:, :, :3], face))
+    recommended = recommend_style(face_shape, hair_type)
+    landmarks = find_landmarks(face)
+    color = natural_hair_color(photo, landmarks) if face.found else None
+    hair = CATALOG[STYLES[recommended]].generate_overlay(*HAIR_SIZE, color=color)
+    found = {"face_found": face.found, "face_shape": face_shape, "recommended_style": recommended}
+    return place_hair(hair, landmarks, photo.shape[1::-1]), landmarks, found
 
 @app.route('/')
 def index():
@@ -95,7 +121,7 @@ def process_image():
             return jsonify({"success": False, "error": "Model not trained yet"}), 500
 
         # 2. Analyze Current State (Neural Network)
-        original_img = Image.open(input_path).convert('RGB')
+        original_img = open_photo(input_path)
         resized_img = original_img.resize((64, 64))
         pixel_data = np.array(resized_img, dtype=np.float32)
         input_vector = (pixel_data.flatten() / 255.0)
@@ -103,43 +129,11 @@ def process_image():
         prediction = nn.predict(input_vector, CLASS_NAMES)
         current_hair_type = prediction["class_name"]
 
-        # 3. Detect Face Features & Head Geometry
-        # We use RGBA for detection as required by our face_detector
-        rgba_array = np.array(original_img.convert('RGBA'))
-        face_result = detect_face(rgba_array)
-        face_shape = get_face_shape(face_result.w, face_result.h)
+        # 3. Find the face, choose a hairstyle and fit it to the head
+        photo = np.array(original_img.convert('RGBA'))
+        hair, landmarks, found = fit_hairstyle(photo, current_hair_type)
+        result_array = alpha_composite(cast_shadow(photo, hair, landmarks), hair)[:, :, :3]
 
-        # 4. Smart Recommendation
-        recommended_class = recommend_style(face_shape, current_hair_type)
-
-        # 5. "Hair Removal" (Head Prepping)
-        # Blur the area above forehead to 'clean' the background hair
-        base_array = np.array(original_img)
-        prepped_array = remove_hair(base_array, face_result.x, face_result.y, face_result.w, face_result.h)
-
-        # 6. Dynamic Binding (Smart Alignment)
-        style_path = os.path.join(HAIRSTYLES_FOLDER, f"{recommended_class}.png")
-        if not os.path.exists(style_path):
-             return jsonify({"success": False, "error": f"Style {recommended_class}.png missing"}), 500
-        
-        style_array = load_rgba_image(style_path)
-        
-        # Scale hair relative to face width (1.8x face width is usually ideal for overlays)
-        style_img = Image.fromarray(style_array)
-        style_w, style_h = style_img.size
-        target_w = int(face_result.w * 1.9) # Slightly wider for better coverage
-        target_h = int((target_w / style_w) * style_h)
-        style_img = style_img.resize((target_w, target_h), Image.Resampling.LANCZOS)
-        style_array = np.array(style_img)
-
-        # We manually position the hair based on the face cx, cy
-        # offset_y should be just above the eyes
-        offset_x = int(face_result.cx - (target_w / 2))
-        offset_y = int(face_result.y - (target_h * 0.45)) # Position based on forehead
-        
-        # Apply overlay onto the PREPPED image
-        result_array = overlay_hairstyle(prepped_array, style_array, alpha=0.9)
-        
         # Save and Encode
         output_path = os.path.join(OUTPUT_FOLDER, "result.png")
         save_image(result_array, output_path)
@@ -150,8 +144,7 @@ def process_image():
         return jsonify({
             "success": True,
             "detected_hair": current_hair_type,
-            "face_shape": face_shape,
-            "recommended_style": recommended_class,
+            **found,
             "confidence": round(prediction["confidence"] * 100, 1),
             "result_image": f"data:image/png;base64,{base64_string}"
         })
@@ -159,5 +152,11 @@ def process_image():
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
 
+def draw_ahead():
+    """Each hairstyle takes a second or two to draw the first time, so have them ready."""
+    for name in STYLES.values():
+        CATALOG[name].generate_overlay(*HAIR_SIZE)
+
 if __name__ == '__main__':
+    threading.Thread(target=draw_ahead, daemon=True).start()
     app.run(host='0.0.0.0', port=5000)

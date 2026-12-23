@@ -29,7 +29,7 @@ A script picked 12 new invented people and two random hairstyles for each. Only 
 | | Looks real |
 |---|---|
 | First run | 15 of 24 |
-| Same people, after I fixed the causes I found | **17 of 24** ([see all 24](docs/all_results.jpg)) |
+| Same people, after I fixed the causes I found | **17 of 24** |
 
 The seven misses: a visible line at the hairline, hair set too far back, a bald spot on a head that is turned to the side, an invented collar (twice) and a reddish edge on the forehead (twice). Judged separately, 20 of the 24 clearly show the chosen style. The other four: a buzz cut that is too long (twice), an undercut with long sides, and long straight hair that stayed wavy.
 
